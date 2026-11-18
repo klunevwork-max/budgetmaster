@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 export const RED = "#c00";
 export const DRAFT_BG = "#fff1a8";
@@ -77,12 +77,23 @@ export function uiToIso(ui: string): string | null {
 }
 
 /**
- * Поле даты вместо нативного календаря (в WebView он не даёт ввести год с
- * клавиатуры). Формат ДД.ММ.ГГГГ, точки расставляются сами; сохранение — по
- * Enter или при клике вне поля; невалидный ввод откатывается к прежнему значению.
+ * Поле даты: ручной ввод ДД.ММ.ГГГГ (точки расставляются сами) + встроенный
+ * календарь по кнопке 📅. Родный input[type=date] в WebView не даёт вводить
+ * дату с клавиатуры, поэтому календарь свой. Сохранение — по Enter, клику вне
+ * поля или выбору в календаре; невалидный ввод откатывается, пустое поле —
+ * очищает значение (удобно для фильтров).
  */
+const MONTHS = ["Январь","Февраль","Март","Апрель","Май","Июнь","Июль","Август","Сентябрь","Октябрь","Ноябрь","Декабрь"];
+
 export function DateText(props: { value: string; onChange: (iso: string) => void; style?: React.CSSProperties; disabled?: boolean }) {
   const [text, setText] = useState(() => isoToUi(props.value));
+  const [open, setOpen] = useState(false);
+  const [view, setView] = useState<[number, number]>(() => {
+    const m = /^(\d{4})-(\d{2})-\d{2}$/.exec(props.value);
+    return m ? [Number(m[1]), Number(m[2])] : [new Date().getFullYear(), new Date().getMonth() + 1];
+  });
+  const root = useRef<HTMLSpanElement>(null);
+
   useEffect(() => { setText(isoToUi(props.value)); }, [props.value]);
 
   function commit() {
@@ -92,22 +103,109 @@ export function DateText(props: { value: string; onChange: (iso: string) => void
     else setText(isoToUi(props.value)); // мусор — откат к сохранённому
   }
 
+  function pick(iso: string) {
+    props.onChange(iso);
+    setText(isoToUi(iso));
+    setOpen(false);
+  }
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (root.current && !root.current.contains(e.target as Node)) { commit(); setOpen(false); }
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => { document.removeEventListener("mousedown", onDown); document.removeEventListener("keydown", onKey); };
+  });
+
+  function shift(delta: number) {
+    let [y, m] = view;
+    m += delta;
+    while (m < 1) { m += 12; y -= 1; }
+    while (m > 12) { m -= 12; y += 1; }
+    setView([y, m]);
+  }
+
+  const [vy, vm] = view;
+  const offset = (new Date(vy, vm - 1, 1).getDay() + 6) % 7; // Пн=0
+  const daysIn = new Date(vy, vm, 0).getDate();
+  const todayIso = today();
+  const navBtn = { background: "transparent", border: "none", color: "#e5e7eb", cursor: "pointer", fontSize: 16, padding: "2px 8px" };
+  const preBtn = { padding: "4px 8px", borderRadius: 6, border: "1px solid #4b5563", background: "#1f2937", color: "#e5e7eb", cursor: "pointer", fontSize: 12 };
+
   return (
-    <input
-      style={props.style}
-      disabled={props.disabled}
-      inputMode="numeric"
-      placeholder="ДД.ММ.ГГГГ"
-      value={text}
-      onChange={(e) => {
-        const d = e.target.value.replace(/\D/g, "").slice(0, 8);
-        let out = d;
-        if (d.length > 2) out = `${d.slice(0, 2)}.${d.slice(2)}`;
-        if (d.length > 4) out = `${d.slice(0, 2)}.${d.slice(2, 4)}.${d.slice(4)}`;
-        setText(out);
-      }}
-      onBlur={commit}
-      onKeyDown={(e) => { if (e.key === "Enter") commit(); }}
-    />
+    <span ref={root} style={{ position: "relative", display: "inline-block", width: "100%" }}>
+      <input
+        style={{ ...props.style, paddingRight: 32 }}
+        disabled={props.disabled}
+        inputMode="numeric"
+        placeholder="ДД.ММ.ГГГГ"
+        value={text}
+        onChange={(e) => {
+          const d = e.target.value.replace(/\D/g, "").slice(0, 8);
+          let out = d;
+          if (d.length > 2) out = `${d.slice(0, 2)}.${d.slice(2)}`;
+          if (d.length > 4) out = `${d.slice(0, 2)}.${d.slice(2, 4)}.${d.slice(4)}`;
+          setText(out);
+        }}
+        onBlur={commit}
+        onKeyDown={(e) => { if (e.key === "Enter") commit(); }}
+      />
+      <button
+        type="button"
+        disabled={props.disabled}
+        title="Выбрать в календаре"
+        onClick={() => {
+          if (!open) {
+            const m = /^(\d{4})-(\d{2})-\d{2}$/.exec(props.value);
+            if (m) setView([Number(m[1]), Number(m[2])]);
+          }
+          setOpen(!open);
+        }}
+        style={{ position: "absolute", right: 2, top: "50%", transform: "translateY(-50%)", background: "transparent", border: "none", cursor: "pointer", fontSize: 14, padding: 2, opacity: props.disabled ? 0.4 : 1 }}
+      >📅</button>
+      {open && (
+        <div style={{ position: "absolute", top: "calc(100% + 4px)", left: 0, zIndex: 100, width: 248, background: "#111827", border: "1px solid #374151", borderRadius: 10, padding: 10, boxShadow: "0 8px 24px rgba(0,0,0,.45)", color: "#e5e7eb" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+            <button type="button" style={navBtn} onClick={() => shift(-1)}>‹</button>
+            <b style={{ fontSize: 13 }}>{MONTHS[vm - 1]} {vy}</b>
+            <button type="button" style={navBtn} onClick={() => shift(1)}>›</button>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 2, marginBottom: 2 }}>
+            {["Пн","Вт","Ср","Чт","Пт","Сб","Вс"].map((d) => <span key={d} style={{ textAlign: "center", fontSize: 10, color: "#6b7280", padding: "2px 0" }}>{d}</span>)}
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 2 }}>
+            {Array.from({ length: offset }, (_, i) => <span key={"e" + i} />)}
+            {Array.from({ length: daysIn }, (_, i) => {
+              const dd = i + 1;
+              const iso = `${vy}-${String(vm).padStart(2, "0")}-${String(dd).padStart(2, "0")}`;
+              const sel = iso === (uiToIso(text) ?? props.value);
+              const cur = iso === todayIso;
+              return (
+                <button
+                  type="button"
+                  key={iso}
+                  onClick={() => pick(iso)}
+                  style={{
+                    padding: "4px 0", fontSize: 12, borderRadius: 6, cursor: "pointer",
+                    border: cur ? "1px solid #60a5fa" : "1px solid transparent",
+                    background: sel ? "#2563eb" : "transparent",
+                    color: sel ? "#fff" : cur ? "#93c5fd" : "#d1d5db",
+                  }}
+                >{dd}</button>
+              );
+            })}
+          </div>
+          <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 8, borderTop: "1px solid #1f2937", paddingTop: 8 }}>
+            <button type="button" style={preBtn} onClick={() => pick(todayIso)}>Сегодня</button>
+            <button type="button" style={preBtn} onClick={() => pick(`${vy}-${String(vm).padStart(2, "0")}-01`)}>1-е этог. мес.</button>
+            <button type="button" style={preBtn} onClick={() => { const [ny, nm] = vm === 12 ? [vy + 1, 1] : [vy, vm + 1]; pick(`${ny}-${String(nm).padStart(2, "0")}-01`); }}>1-е след. мес.</button>
+            <button type="button" style={{ ...preBtn, marginLeft: "auto" }} onClick={() => pick("")}>Очистить</button>
+          </div>
+        </div>
+      )}
+    </span>
   );
 }
