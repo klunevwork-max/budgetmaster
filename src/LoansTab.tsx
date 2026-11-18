@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { AmountInput, DeleteButton, today, whole } from "./ui";
+import { AmountInput, DeleteButton, formatInput, today, whole } from "./ui";
 
 type Loan = {
   id: number; name: string; currency: string;
@@ -94,19 +94,39 @@ export function LoansTab() {
     catch (e) { setMsg(String(e)); }
   }
 
+  const [editId, setEditId] = useState<number | null>(null);
+
+  function rateBps(): number {
+    return Math.round((parseFloat(fRate.replace(",", ".")) || 0) * 100);
+  }
+
+  function startEdit(loan: Loan) {
+    setEditId(loan.id); setAdding(true); setMsg("");
+    setFName(loan.name); setFCur(loan.currency);
+    setFAmount(formatInput(whole(loan.principal)));
+    setFRate(String(loan.rate_bp / 100));
+    setFStart(loan.start_date); setFTerm(String(loan.term_months)); setFKind(loan.kind);
+  }
+
+  function closeForm() {
+    setAdding(false); setEditId(null);
+    setFName(""); setFAmount(""); setFRate("");
+  }
+
   function submitAdd() {
     void act(async () => {
-      await invoke("add_loan", {
+      const args = {
         name: fName,
         currency: fCur,
         amount: fAmount,
-        rateBps: Math.round((parseFloat(fRate.replace(",", ".")) || 0) * 100),
+        rateBps: rateBps(),
         startDate: fStart,
         termMonths: Number(fTerm),
         kind: fKind,
-      });
-      setAdding(false);
-      setFName(""); setFAmount(""); setFRate("");
+      };
+      if (editId === null) await invoke("add_loan", args);
+      else await invoke("update_loan", { id: editId, ...args });
+      closeForm();
     });
   }
 
@@ -122,14 +142,14 @@ export function LoansTab() {
     <div style={{ padding: "24px", color: "#e5e7eb" }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "20px" }}>
         <h2 style={{ fontSize: "24px", fontWeight: "bold", margin: 0 }}>🏦 Кредиты и ипотека</h2>
-        <button style={btnPrimary} onClick={() => { setAdding(!adding); setMsg(""); }}>{adding ? "Отмена" : "Добавить кредит"}</button>
+        <button style={btnPrimary} onClick={() => { setAdding(!adding); setEditId(null); setMsg(""); }}>{adding ? "Отмена" : "Добавить кредит"}</button>
       </div>
 
       {msg && <p style={{ color: "#f87171", fontSize: 13 }}>{msg}</p>}
 
       {adding && (
         <div style={{ background: "#111827", border: "1px solid #374151", borderRadius: 12, padding: 20, marginBottom: 20 }}>
-          <h3 style={{ margin: "0 0 12px 0", fontSize: 16 }}>Новый кредит</h3>
+          <h3 style={{ margin: "0 0 12px 0", fontSize: 16 }}>{editId === null ? "Новый кредит" : "Изменение кредита"}</h3>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 12, alignItems: "end" }}>
             <label style={label}>Название<input style={input} placeholder="Ипотека" value={fName} onChange={(e) => setFName(e.target.value)} /></label>
             <label style={label}>Валюта
@@ -181,6 +201,9 @@ export function LoansTab() {
                 <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
                   <span style={{ background: "#1f2937", padding: "6px 12px", borderRadius: 6, fontSize: 14, color: "#60a5fa" }}>{loan.currency}</span>
                   <button style={btnSecondary} onClick={() => openSchedule(loan)}>График</button>
+                  {(reps[loan.id]?.length ?? 0) === 0 && (
+                    <button style={btnSecondary} title="Параметры можно менять, пока нет частичных погашений" onClick={() => startEdit(loan)}>Изменить</button>
+                  )}
                   {st && !st.closed && (
                     <button style={btnSecondary} onClick={() => { setRepayId(repayId === loan.id ? null : loan.id); setRAmount(""); }}>Частичное погашение</button>
                   )}

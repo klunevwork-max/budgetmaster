@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { AmountInput, DeleteButton, today, whole } from "./ui";
+import { AmountInput, DeleteButton, formatInput, today, whole } from "./ui";
 
 type Deposit = {
   id: number; name: string; currency: string;
@@ -58,6 +58,8 @@ export function DepositsTab() {
   const [fAccrual, setFAccrual] = useState("1");
   const [fCap, setFCap] = useState("capitalize");
 
+  const [editId, setEditId] = useState<number | null>(null);
+
   // форма пополнения
   const [topupId, setTopupId] = useState<number | null>(null);
   const [tDate, setTDate] = useState(today());
@@ -104,7 +106,7 @@ export function DepositsTab() {
 
   function submitAdd() {
     void act(async () => {
-      await invoke("add_deposit", {
+      const args = {
         name: fName,
         currency: fCur,
         amount: fAmount,
@@ -113,10 +115,25 @@ export function DepositsTab() {
         termMonths: Number(fTerm),
         accrualMonths: Number(fAccrual),
         capitalize: fCap === "capitalize",
-      });
-      setAdding(false);
-      setFName(""); setFAmount(""); setFRate("");
+      };
+      if (editId === null) await invoke("add_deposit", args);
+      else await invoke("update_deposit", { id: editId, ...args });
+      closeForm();
     });
+  }
+
+  function startEdit(dep: Deposit) {
+    setEditId(dep.id); setAdding(true); setMsg("");
+    setFName(dep.name); setFCur(dep.currency);
+    setFAmount(formatInput(whole(dep.principal)));
+    setFRate(String(dep.rate_bp / 100));
+    setFStart(dep.start_date); setFTerm(String(dep.term_months));
+    setFAccrual(String(dep.accrual_months)); setFCap(dep.capitalize ? "capitalize" : "payout");
+  }
+
+  function closeForm() {
+    setAdding(false); setEditId(null);
+    setFName(""); setFAmount(""); setFRate("");
   }
 
   function submitTopup(depId: number) {
@@ -131,14 +148,14 @@ export function DepositsTab() {
     <div style={{ padding: "24px", color: "#e5e7eb" }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "20px" }}>
         <h2 style={{ fontSize: "24px", fontWeight: "bold", margin: 0 }}>💼 Депозиты</h2>
-        <button style={btnPrimary} onClick={() => { setAdding(!adding); setMsg(""); }}>{adding ? "Отмена" : "Добавить вклад"}</button>
+        <button style={btnPrimary} onClick={() => { setAdding(!adding); setEditId(null); setMsg(""); }}>{adding ? "Отмена" : "Добавить вклад"}</button>
       </div>
 
       {msg && <p style={{ color: "#f87171", fontSize: 13 }}>{msg}</p>}
 
       {adding && (
         <div style={{ background: "#111827", border: "1px solid #374151", borderRadius: 12, padding: 20, marginBottom: 20 }}>
-          <h3 style={{ margin: "0 0 12px 0", fontSize: 16 }}>Новый вклад</h3>
+          <h3 style={{ margin: "0 0 12px 0", fontSize: 16 }}>{editId === null ? "Новый вклад" : "Изменение вклада"}</h3>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 12, alignItems: "end" }}>
             <label style={label}>Название<input style={input} placeholder="Вклад в банке" value={fName} onChange={(e) => setFName(e.target.value)} /></label>
             <label style={label}>Валюта
@@ -202,6 +219,9 @@ export function DepositsTab() {
                 <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
                   <span style={{ background: "#1f2937", padding: "6px 12px", borderRadius: 6, fontSize: 14, color: "#60a5fa" }}>{dep.currency}</span>
                   <button style={btnSecondary} onClick={() => openSchedule(dep)}>График</button>
+                  {ts.length === 0 && (
+                    <button style={btnSecondary} title="Параметры можно менять, пока нет пополнений" onClick={() => startEdit(dep)}>Изменить</button>
+                  )}
                   {st && !st.closed && (
                     <button style={btnSecondary} onClick={() => { setTopupId(topupId === dep.id ? null : dep.id); setTAmount(""); }}>Пополнить</button>
                   )}

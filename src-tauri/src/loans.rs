@@ -89,6 +89,16 @@ pub fn create_loan(
     kind: &str,
 ) -> Result<i64> {
     let name = clean_name(name)?;
+    check_loan_fields(currency, principal_minor, rate_bp, start_date, term_months, kind)?;
+    conn.execute(
+        "INSERT INTO loans(name, currency, principal_minor, rate_bp, start_date, term_months, kind)
+         VALUES (?1,?2,?3,?4,?5,?6,?7)",
+        params![name, currency, principal_minor, rate_bp, start_date, term_months, kind],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+fn check_loan_fields(currency: &str, principal_minor: i64, rate_bp: i64, start_date: &str, term_months: i64, kind: &str) -> Result<()> {
     if !CURRENCIES.contains(&currency) { bail!("Недопустимая валюта") }
     if principal_minor <= 0 { bail!("Сумма кредита должна быть больше нуля") }
     if principal_minor > MAX_MINOR { bail!("Слишком большая сумма") }
@@ -96,12 +106,33 @@ pub fn create_loan(
     validate_date(start_date)?;
     if !(1..=600).contains(&term_months) { bail!("Срок: от 1 до 600 месяцев") }
     check_kind(kind)?;
-    conn.execute(
-        "INSERT INTO loans(name, currency, principal_minor, rate_bp, start_date, term_months, kind)
-         VALUES (?1,?2,?3,?4,?5,?6,?7)",
-        params![name, currency, principal_minor, rate_bp, start_date, term_months, kind],
+    Ok(())
+}
+
+/// Изменение параметров кредита. Запрещено, если уже есть частичные погашения:
+/// иначе пересчитанная история графика перестанет соответствовать проведённым платежам.
+#[allow(clippy::too_many_arguments)]
+pub fn edit_loan(
+    conn: &Connection,
+    id: i64,
+    name: &str,
+    currency: &str,
+    principal_minor: i64,
+    rate_bp: i64,
+    start_date: &str,
+    term_months: i64,
+    kind: &str,
+) -> Result<()> {
+    let name = clean_name(name)?;
+    check_loan_fields(currency, principal_minor, rate_bp, start_date, term_months, kind)?;
+    let paid: i64 = conn.query_row("SELECT COUNT(*) FROM loan_payments WHERE loan_id = ?1", params![id], |r| r.get(0))?;
+    if paid > 0 { bail!("Есть частичные погашения — сначала удалите их, тогда можно менять параметры") }
+    let n = conn.execute(
+        "UPDATE loans SET name=?1, currency=?2, principal_minor=?3, rate_bp=?4, start_date=?5, term_months=?6, kind=?7 WHERE id=?8",
+        params![name, currency, principal_minor, rate_bp, start_date, term_months, kind, id],
     )?;
-    Ok(conn.last_insert_rowid())
+    if n == 0 { bail!("Кредит не найден") }
+    Ok(())
 }
 
 pub fn remove_loan(conn: &Connection, id: i64) -> Result<()> {
@@ -434,6 +465,22 @@ pub async fn delete_loan(state: State<'_, AppState>, id: i64) -> Result<(), Stri
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn update_loan(
+    state: State<'_, AppState>,
+    id: i64,
+    name: String,
+    currency: String,
+    amount: String,
+    rate_bps: i64,
+    start_date: String,
+    term_months: i64,
+    kind: String,
+) -> Result<(), String> {
+    with_conn(&state, |c| edit_loan(c, id, &name, &currency, parse_amount(&amount)?, rate_bps, &start_date, term_months, &kind))
+}
+
+#[tauri::command]
 pub async fn list_repayments(state: State<'_, AppState>, id: i64) -> Result<Vec<Repayment>, String> {
     with_conn(&state, |c| repayments_for(c, id))
 }
@@ -490,6 +537,25 @@ mod tests {
         remove_loan(&c, id).unwrap();
         assert!(all_loans(&c).unwrap().is_empty());
         assert!(remove_loan(&c, id).is_err());
+    }
+
+    #[test]
+    fn edit_loan_allowed_only_without_repayments() {
+        let c = conn();
+        let id = create_loan(&c, "Авто", "KZT", 2_000_000_00, 1400, "2026-01-15", 48, "annuity").unwrap();
+        edit_loan(&c, id, "Авто кредит", "USD", 2_500_000_00, 950, "2026-02-01", 60, "differentiated").unwrap();
+        let l = all_loans(&c).unwrap().into_iter().find(|x| x.id == id).unwrap();
+        assert_eq!((l.name.as_str(), l.currency.as_str(), l.principal_minor, l.rate_bp, l.start_date.as_str(), l.term_months, l.kind.as_str()),
+            ("Авто кредит", "USD", 2_500_000_00, 950, "2026-02-01", 60, "differentiated"));
+        // валидация при редактировании та же
+        assert!(edit_loan(&c, id, "", "KZT", 100, 0, "2026-01-15", 12, "annuity").is_err());
+
+        record_repayment(&c, id, "2026-06-01", 10_000_00, "payment").unwrap();
+        let err = edit_loan(&c, id, "X", "KZT", 100, 0, "2026-01-15", 12, "annuity").unwrap_err().to_string();
+        assert!(err.contains("погашения"), "{err}");
+        remove_repayment(&c, repayments_for(&c, id).unwrap()[0].id).unwrap(); // после отмены — снова можно
+        edit_loan(&c, id, "Обратно", "KZT", 100, 0, "2026-01-15", 12, "annuity").unwrap();
+        assert!(edit_loan(&c, 999, "X", "KZT", 100, 0, "2026-01-15", 12, "annuity").is_err());
     }
 
     #[test]

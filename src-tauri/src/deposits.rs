@@ -143,6 +143,16 @@ pub fn create_deposit(
     capitalize: bool,
 ) -> Result<i64> {
     let name = clean_name(name)?;
+    check_deposit_fields(currency, principal_minor, rate_bp, start_date, term_months, accrual_months)?;
+    conn.execute(
+        "INSERT INTO deposits(name, currency, principal_minor, rate_bp, start_date, term_months, accrual_months, capitalize)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+        params![name, currency, principal_minor, rate_bp, start_date, term_months, accrual_months, capitalize as i64],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+fn check_deposit_fields(currency: &str, principal_minor: i64, rate_bp: i64, start_date: &str, term_months: i64, accrual_months: i64) -> Result<()> {
     if !CURRENCIES.contains(&currency) { bail!("Недопустимая валюта") }
     if principal_minor <= 0 { bail!("Сумма вклада должна быть больше нуля") }
     if principal_minor > MAX_MINOR { bail!("Слишком большая сумма") }
@@ -150,12 +160,34 @@ pub fn create_deposit(
     validate_date(start_date)?;
     if !(1..=600).contains(&term_months) { bail!("Срок: от 1 до 600 месяцев") }
     check_accrual(accrual_months)?;
-    conn.execute(
-        "INSERT INTO deposits(name, currency, principal_minor, rate_bp, start_date, term_months, accrual_months, capitalize)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
-        params![name, currency, principal_minor, rate_bp, start_date, term_months, accrual_months, capitalize as i64],
+    Ok(())
+}
+
+/// Изменение параметров вклада. Запрещено, если были пополнения:
+/// пересчёт графика начислений перестанет соответствовать внесённым суммам.
+#[allow(clippy::too_many_arguments)]
+pub fn edit_deposit(
+    conn: &Connection,
+    id: i64,
+    name: &str,
+    currency: &str,
+    principal_minor: i64,
+    rate_bp: i64,
+    start_date: &str,
+    term_months: i64,
+    accrual_months: i64,
+    capitalize: bool,
+) -> Result<()> {
+    let name = clean_name(name)?;
+    check_deposit_fields(currency, principal_minor, rate_bp, start_date, term_months, accrual_months)?;
+    let t: i64 = conn.query_row("SELECT COUNT(*) FROM deposit_topups WHERE deposit_id = ?1", params![id], |r| r.get(0))?;
+    if t > 0 { bail!("Есть пополнения — сначала удалите их, тогда можно менять параметры") }
+    let n = conn.execute(
+        "UPDATE deposits SET name=?1, currency=?2, principal_minor=?3, rate_bp=?4, start_date=?5, term_months=?6, accrual_months=?7, capitalize=?8 WHERE id=?9",
+        params![name, currency, principal_minor, rate_bp, start_date, term_months, accrual_months, capitalize as i64, id],
     )?;
-    Ok(conn.last_insert_rowid())
+    if n == 0 { bail!("Вклад не найден") }
+    Ok(())
 }
 
 pub fn remove_deposit(conn: &Connection, id: i64) -> Result<()> {
@@ -407,6 +439,23 @@ pub async fn delete_deposit(state: State<'_, AppState>, id: i64) -> Result<(), S
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn update_deposit(
+    state: State<'_, AppState>,
+    id: i64,
+    name: String,
+    currency: String,
+    amount: String,
+    rate_bps: i64,
+    start_date: String,
+    term_months: i64,
+    accrual_months: i64,
+    capitalize: bool,
+) -> Result<(), String> {
+    with_conn(&state, |c| edit_deposit(c, id, &name, &currency, parse_amount(&amount)?, rate_bps, &start_date, term_months, accrual_months, capitalize))
+}
+
+#[tauri::command]
 pub async fn list_topups(state: State<'_, AppState>, id: i64) -> Result<Vec<Topup>, String> {
     with_conn(&state, |c| topups_for(c, id))
 }
@@ -463,6 +512,24 @@ mod tests {
         assert_eq!(d.end_date, "2026-04-15");
         remove_deposit(&c, id).unwrap();
         assert!(remove_deposit(&c, id).is_err());
+    }
+
+    #[test]
+    fn edit_deposit_allowed_only_without_topups() {
+        let c = conn();
+        let id = create_deposit(&c, "Вклад", "KZT", 36_500_000, 1200, "2026-01-15", 3, 1, true).unwrap();
+        edit_deposit(&c, id, "Long", "USD", 73_000_000, 900, "2026-02-15", 6, 3, false).unwrap();
+        let d = all_deposits(&c).unwrap().into_iter().find(|x| x.id == id).unwrap();
+        assert_eq!((d.name.as_str(), d.currency.as_str(), d.principal_minor, d.rate_bp, d.accrual_months, d.capitalize, d.end_date.as_str()),
+            ("Long", "USD", 73_000_000, 900, 3, false, "2026-08-15"));
+
+        record_topup(&c, id, "2026-03-01", 10_000_000).unwrap();
+        let err = edit_deposit(&c, id, "X", "KZT", 100, 0, "2026-01-15", 3, 1, true).unwrap_err().to_string();
+        assert!(err.contains("пополнения"), "{err}");
+        remove_topup(&c, topups_for(&c, id).unwrap()[0].id).unwrap();
+        edit_deposit(&c, id, "Можно", "KZT", 100, 0, "2026-01-15", 3, 1, true).unwrap();
+        assert!(edit_deposit(&c, 999, "X", "KZT", 100, 0, "2026-01-15", 3, 1, true).is_err());
+        assert!(edit_deposit(&c, id, "X", "KZT", 100, 0, "2026-01-15", 3, 5, true).is_err()); // период начисления
     }
 
     #[test]
