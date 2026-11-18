@@ -15,9 +15,7 @@ type Line = {
   deposit_start_date: string | null; deposit_end_date: string | null; deposit_payout_mode: string | null;
 };
 
-export function AccountsNewTab({ hide }: { hide: boolean }) {
-  if (hide) return null;
-
+export function AccountsNewTab() {
   const [owners, setOwners] = useState<Item[]>([]);
   const [banks, setBanks] = useState<Item[]>([]);
   const [lines, setLines] = useState<Line[]>([]);

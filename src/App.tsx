@@ -311,7 +311,7 @@ export default function App() {
                   </div>
                 </>
               ) : (
-                <div style={{ display: "flex", flexDirection: "column", tag: 8 }}>
+                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                   <span style={{ fontSize: 13, fontWeight: 500, color: "#374151" }}>Задать пароль</span>
                   <input type="password" placeholder="Новый пароль (≥ 8 символов)" value={newPw} onChange={(e) => setNewPw(e.target.value)} style={inputStyle} />
                   <button style={btnSecondary} onClick={() => run(() => invoke("change_password", { oldPassword: "", newPassword: newPw }), "Пароль задан")}>Задать пароль</button>

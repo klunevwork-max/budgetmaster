@@ -964,6 +964,11 @@ mod tests {
         c
     }
 
+    /// add_line с нейтральными значениями депозитных полей (обычный счёт, без налогов).
+    fn plain_line(conn: &Connection, owner_id: i64, region: &str, kind: &str, bank_id: Option<i64>, name: &str, currency: &str) -> Result<i64> {
+        add_line(conn, owner_id, region, kind, bank_id, name, currency, false, 0, false, None, None, "monthly")
+    }
+
     #[test]
     fn owners_banks_lines_snapshots() {
         let c = conn();
@@ -973,16 +978,16 @@ mod tests {
         let kaspi = add_bank(&c, "Kaspi").unwrap();
         assert!(add_bank(&c, "kaspi").is_err());
 
-        let l1 = add_line(&c, me, "KZ", "bank", Some(kaspi), "Gold", "KZT").unwrap();
-        let l2 = add_line(&c, me, "KZ", "bank", Some(kaspi), "Депозит", "KZT").unwrap(); // несколько строк в одном банке
-        assert!(add_line(&c, me, "KZ", "bank", Some(kaspi), "gold", "KZT").is_err()); // дубль без учёта регистра
-        add_line(&c, me, "RU", "bank", Some(kaspi), "Gold", "KZT").unwrap(); // другой регион — другая строка
-        let cash = add_line(&c, wife, "RU", "cash", None, "Кошелёк", "RUB").unwrap();
-        assert!(add_line(&c, 999, "KZ", "cash", None, "Z", "KZT").is_err()); // нет владельца
-        assert!(add_line(&c, me, "XX", "cash", None, "Z", "KZT").is_err()); // нет региона
-        assert!(add_line(&c, me, "KZ", "bank", None, "X", "KZT").is_err()); // банк обязателен
-        assert!(add_line(&c, me, "KZ", "bank", Some(999), "X", "KZT").is_err());
-        assert!(add_line(&c, me, "KZ", "cash", None, "Y", "GBP").is_err());
+        let l1 = plain_line(&c, me, "KZ", "bank", Some(kaspi), "Gold", "KZT").unwrap();
+        let l2 = plain_line(&c, me, "KZ", "bank", Some(kaspi), "Депозит", "KZT").unwrap(); // несколько строк в одном банке
+        assert!(plain_line(&c, me, "KZ", "bank", Some(kaspi), "gold", "KZT").is_err()); // дубль без учёта регистра
+        plain_line(&c, me, "RU", "bank", Some(kaspi), "Gold", "KZT").unwrap(); // другой регион — другая строка
+        let cash = plain_line(&c, wife, "RU", "cash", None, "Кошелёк", "RUB").unwrap();
+        assert!(plain_line(&c, 999, "KZ", "cash", None, "Z", "KZT").is_err()); // нет владельца
+        assert!(plain_line(&c, me, "XX", "cash", None, "Z", "KZT").is_err()); // нет региона
+        assert!(plain_line(&c, me, "KZ", "bank", None, "X", "KZT").is_err()); // банк обязателен
+        assert!(plain_line(&c, me, "KZ", "bank", Some(999), "X", "KZT").is_err());
+        assert!(plain_line(&c, me, "KZ", "cash", None, "Y", "GBP").is_err());
         assert!(delete_bank(&c, kaspi).is_err()); // банк используется
         assert!(delete_owner(&c, me).is_err()); // владелец используется
 
@@ -999,9 +1004,21 @@ mod tests {
         assert!(list.iter().any(|s| s.amount == "200.00" && s.date == "2026-10-30"));
         assert!(list.iter().any(|s| s.line_label.contains("Костя")));
 
-        update_line(&c, l2, wife, "KZ", Some(kaspi), "Депозит 12 мес").unwrap();
+        update_line(&c, l2, wife, "KZ", Some(kaspi), "Депозит 12 мес", false, 0, false, None, None, "monthly").unwrap();
         let lines = list_lines(&c).unwrap();
         assert!(lines.iter().any(|l| l.label == "Жена · Казахстан · Kaspi · Депозит 12 мес (KZT)"));
+
+        // депозитные поля: создание и изменение
+        let dep = add_line(&c, me, "KZ", "cash", None, "Деп", "KZT", true, 1450, true, Some("2026-11-01"), Some("2027-11-01"), "at_maturity").unwrap();
+        let lines = list_lines(&c).unwrap();
+        let d = lines.iter().find(|l| l.id == dep).unwrap();
+        assert!(d.is_deposit && d.is_tax && d.interest_rate_bps == 1450);
+        assert_eq!((d.deposit_start_date.as_deref(), d.deposit_end_date.as_deref(), d.deposit_payout_mode.as_deref()),
+                   (Some("2026-11-01"), Some("2027-11-01"), Some("at_maturity")));
+        update_line(&c, dep, me, "KZ", None, "Деп", true, 1500, false, Some("2026-11-01"), None, "monthly").unwrap();
+        let d = list_lines(&c).unwrap().into_iter().find(|l| l.id == dep).unwrap();
+        assert_eq!((d.interest_rate_bps, d.is_tax, d.deposit_end_date.as_deref(), d.deposit_payout_mode.as_deref()),
+                   (1500, false, None, Some("monthly")));
 
         delete_line(&c, l2).unwrap();
         assert_eq!(list_snapshots(&c).unwrap().len(), 2); // позиции удалены каскадом
@@ -1021,11 +1038,11 @@ mod tests {
         let me = add_owner(&c, "Костя").unwrap();
         let wife = add_owner(&c, "Жена").unwrap();
         let bank = add_bank(&c, "Kaspi").unwrap();
-        let a = add_line(&c, me, "KZ", "bank", Some(bank), "Gold", "KZT").unwrap();
-        let b = add_line(&c, me, "KZ", "bank", Some(bank), "Депозит", "KZT").unwrap();
-        let w = add_line(&c, wife, "RU", "cash", None, "Кошелёк", "KZT").unwrap();
-        let closed = add_line(&c, me, "KZ", "cash", None, "Старый", "USD").unwrap();
-        let usd = add_line(&c, me, "KZ", "cash", None, "USD нал", "USD").unwrap();
+        let a = plain_line(&c, me, "KZ", "bank", Some(bank), "Gold", "KZT").unwrap();
+        let b = plain_line(&c, me, "KZ", "bank", Some(bank), "Депозит", "KZT").unwrap();
+        let w = plain_line(&c, wife, "RU", "cash", None, "Кошелёк", "KZT").unwrap();
+        let closed = plain_line(&c, me, "KZ", "cash", None, "Старый", "USD").unwrap();
+        let usd = plain_line(&c, me, "KZ", "cash", None, "USD нал", "USD").unwrap();
         add_snapshot(&c, a, "2026-10-01", 100_000_00).unwrap();
         add_snapshot(&c, a, "2026-11-01", 150_000_00).unwrap();
         add_snapshot(&c, b, "2026-10-15", -20_000_00).unwrap();
@@ -1107,10 +1124,10 @@ mod tests {
         let c = conn();
         let me = add_owner(&c, "Костя").unwrap();
         let bank = add_bank(&c, "Kaspi").unwrap();
-        let a = add_line(&c, me, "KZ", "bank", Some(bank), "Gold", "KZT").unwrap();
-        let b = add_line(&c, me, "KZ", "bank", Some(bank), "Депозит", "KZT").unwrap();
-        let closed = add_line(&c, me, "KZ", "cash", None, "Старый", "USD").unwrap();
-        add_line(&c, me, "KZ", "cash", None, "Новый", "EUR").unwrap(); // без истории
+        let a = plain_line(&c, me, "KZ", "bank", Some(bank), "Gold", "KZT").unwrap();
+        let b = plain_line(&c, me, "KZ", "bank", Some(bank), "Депозит", "KZT").unwrap();
+        let closed = plain_line(&c, me, "KZ", "cash", None, "Старый", "USD").unwrap();
+        plain_line(&c, me, "KZ", "cash", None, "Новый", "EUR").unwrap(); // без истории
         add_snapshot(&c, a, "2026-10-01", 100_000_00).unwrap();
         add_snapshot(&c, a, "2026-10-20", 120_000_00).unwrap();
         add_snapshot(&c, b, "2026-10-01", 50_000_00).unwrap();

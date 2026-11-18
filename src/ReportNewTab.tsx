@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Amt, cell, cellR, today } from "./ui";
+import { Amt, cell, cellR, today, whole } from "./ui";
 
 type Cur = { currency: string; start: string; end: string; delta: string };
 type OpsCur = { currency: string; income: string; expense: string };
@@ -179,11 +179,11 @@ export default function ReportNewTab({ hide }: { hide: boolean }) {
                   </tr>
                   <tr style={{ borderBottom: "1px solid #f3f4f6" }}>
                     <td style={{ ...cell, padding: "10px 16px" }}>Начисления по депозитам (фактические)</td>
-                    <td style={{ ...cellR, padding: "10px 16px", color: "#16a34a" }}>{rep.deposit_real_income}</td>
+                    <td style={{ ...cellR, padding: "10px 16px", color: "#16a34a" }}>{whole(rep.deposit_real_income)}</td>
                   </tr>
                   <tr style={{ borderBottom: "1px solid #f3f4f6" }}>
                     <td style={{ ...cell, padding: "10px 16px" }}>Виртуальные начисления (будущие)</td>
-                    <td style={{ ...cellR, padding: "10px 16px" }}>{rep.virtual_monthly}</td>
+                    <td style={{ ...cellR, padding: "10px 16px" }}>{whole(rep.virtual_monthly)}</td>
                   </tr>
                 </tbody>
               </table>

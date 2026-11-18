@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { DRAFT_BG, DeleteButton } from "./ui";
+import { DRAFT_BG, DeleteButton, whole } from "./ui";
 
 type Line = {
   id: number;
@@ -26,11 +26,9 @@ type Snapshot = {
 
 type CopyResult = { created: number; skipped_existing: number; skipped_closed: number; skipped_empty: number };
 
-const todayStr = () => new Date().toISOString().slice(0, 10);
+const todayStr = () => new Date().toLocaleDateString("sv-SE");
 
 export function SnapshotsMatrixTab({ hide }: { hide: boolean }) {
-  if (hide) return null;
-
   const [lines, setLines] = useState<Line[]>([]);
   const [snapshots, setSnapshots] = useState<Snapshot[]>([]);
   
@@ -321,7 +319,7 @@ export function SnapshotsMatrixTab({ hide }: { hide: boolean }) {
                           </div>
                         ) : (
                           <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 6 }}>
-                            <span>{resolved?.amount ?? "—"}</span>
+                            <span>{hide && resolved?.amount != null ? "••••" : resolved?.amount ? whole(resolved.amount) : "—"}</span>
                             <button
                               onClick={(e) => {
                                 e.stopPropagation();

@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { whole } from "./ui";
 
 type LineDef = {
   line_id: number;
@@ -164,7 +165,7 @@ export function BalancesMatrixTab({ hide: _hide }: { hide: boolean }) {
                         }}
                         title={isDraft ? "Черновик" : undefined}
                       >
-                        {cellInfo?.amount ?? "—"}
+                        {cellInfo?.amount ? whole(cellInfo.amount) : "—"}
                       </td>
                     );
                   })}

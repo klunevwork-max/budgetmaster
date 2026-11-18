@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { whole } from "./ui";
 
 type Item = { id: number; name: string };
 type LineBalance = {
@@ -29,7 +30,7 @@ type Balances = {
 };
 type Refresh = { requested: number; fetched: number; failed: string[]; offline: boolean; skipped: boolean };
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => new Date().toLocaleDateString("sv-SE");
 const daysBetween = (a: string, b: string) => Math.round((Date.parse(a) - Date.parse(b)) / 86400000);
 
 const GROUPS: [string, string][] = [
@@ -44,8 +45,6 @@ const GROUPS: [string, string][] = [
 const DRAFT_BG = "#fffbeb";
 
 export function BalancesNewTab({ hide }: { hide: boolean }) {
-  if (hide) return null;
-  
   const [owners, setOwners] = useState<Item[]>([]);
   const [asOf, setAsOf] = useState(today());
   const [ownerId, setOwnerId] = useState("");
@@ -90,6 +89,8 @@ export function BalancesNewTab({ hide }: { hide: boolean }) {
 
   const regularRows = data.rows.filter((r) => !r.is_tax);
   const taxRows = data.rows.filter((r) => r.is_tax);
+
+  const mask = (s: string | null) => (s === null ? "—" : hide ? "••••" : whole(s));
 
   return (
     <div style={{ padding: "8px 4px", fontFamily: "inherit" }}>
@@ -153,7 +154,7 @@ export function BalancesNewTab({ hide }: { hide: boolean }) {
                       <td style={{ padding: "12px 16px" }}>{r.place}</td>
                       <td style={{ padding: "12px 16px", fontWeight: 500 }}>{r.name}</td>
                       <td style={{ padding: "12px 16px", textAlign: "right", background: r.is_draft ? DRAFT_BG : undefined, fontWeight: 600 }} title={r.is_draft ? "Черновик: не подтверждён" : undefined}>
-                        {r.amount === null ? "—" : r.amount}
+                        {mask(r.amount)}
                       </td>
                       <td style={{ padding: "12px 16px" }}><span style={{ background: "#e5e7eb", padding: "2px 6px", borderRadius: 4, fontSize: 12 }}>{r.currency}</span></td>
                       <td style={{ padding: "12px 16px", color: stale ? "#d97706" : "#6b7280" }}>{r.date ?? "нет данных"}{stale ? " ⚠️" : ""}</td>
@@ -197,7 +198,7 @@ export function BalancesNewTab({ hide }: { hide: boolean }) {
                         <td style={{ padding: "12px 16px" }}>{r.place}</td>
                         <td style={{ padding: "12px 16px", fontWeight: 500 }}>{r.name}</td>
                         <td style={{ padding: "12px 16px", textAlign: "right", background: r.is_draft ? DRAFT_BG : undefined }} title={r.is_draft ? "Черновик: не подтверждён" : undefined}>
-                          {r.amount === null ? "—" : r.amount}
+                          {mask(r.amount)}
                         </td>
                         <td style={{ padding: "12px 16px" }}><span style={{ background: "#ffedd5", color: "#c2410c", padding: "2px 6px", borderRadius: 4, fontSize: 12 }}>{r.currency}</span></td>
                         <td style={{ padding: "12px 16px", color: stale ? "#d97706" : "#6b7280" }}>{r.date ?? "нет данных"}</td>
@@ -338,16 +339,16 @@ export function BalancesNewTab({ hide }: { hide: boolean }) {
                           <td style={{ padding: "12px 16px", fontWeight: 500 }}>{g.label}</td>
                           <td style={{ padding: "12px 16px", textAlign: "right" }}>
                             {g.parts.map((p) => (
-                              <div key={p.currency}><span style={{ fontWeight: 600 }}>{p.amount}</span> <span style={{ color: "#6b7280", fontSize: 12 }}>{p.currency}</span></div>
+                              <div key={p.currency}><span style={{ fontWeight: 600 }}>{mask(p.amount)}</span> <span style={{ color: "#6b7280", fontSize: 12 }}>{p.currency}</span></div>
                             ))}
                           </td>
-                          <td style={{ padding: "12px 16px", textAlign: "right", fontWeight: 600 }}>{g.convertedStr}</td>
+                          <td style={{ padding: "12px 16px", textAlign: "right", fontWeight: 600 }}>{mask(g.convertedStr)}</td>
                         </tr>
                       ))}
                       <tr style={{ background: "#f0fdf4", borderTop: "2px solid #bbf7d0" }}>
                         <td style={{ padding: "14px 16px", fontWeight: 700, color: "#166534" }}>Итого основные ({targetCurrency})</td>
                         <td style={{ padding: "14px 16px" }}></td>
-                        <td style={{ padding: "14px 16px", textAlign: "right", fontWeight: 700, fontSize: 16, color: "#166534" }}>{mainSummary.grandStr}</td>
+                        <td style={{ padding: "14px 16px", textAlign: "right", fontWeight: 700, fontSize: 16, color: "#166534" }}>{mask(mainSummary.grandStr)}</td>
                       </tr>
                     </tbody>
                   </table>
@@ -369,16 +370,16 @@ export function BalancesNewTab({ hide }: { hide: boolean }) {
                               <td style={{ padding: "8px 12px" }}>{g.label}</td>
                               <td style={{ padding: "8px 12px", textAlign: "right" }}>
                                 {g.parts.map((p) => (
-                                  <span key={p.currency}>{p.amount} {p.currency}</span>
+                                  <span key={p.currency}>{mask(p.amount)} {p.currency}</span>
                                 ))}
                               </td>
-                              <td style={{ padding: "8px 12px", textAlign: "right", fontWeight: 600 }}>{g.convertedStr}</td>
+                              <td style={{ padding: "8px 12px", textAlign: "right", fontWeight: 600 }}>{mask(g.convertedStr)}</td>
                             </tr>
                           ))}
                           <tr>
                             <td style={{ padding: "10px 12px", fontWeight: 600, color: "#44403c" }}>Всего USD/EUR</td>
                             <td style={{ padding: "10px 12px" }}></td>
-                            <td style={{ padding: "10px 12px", textAlign: "right", fontWeight: 700, color: "#44403c" }}>{isolatedSummary.grandStr}</td>
+                            <td style={{ padding: "10px 12px", textAlign: "right", fontWeight: 700, color: "#44403c" }}>{mask(isolatedSummary.grandStr)}</td>
                           </tr>
                         </tbody>
                       </table>
@@ -402,16 +403,16 @@ export function BalancesNewTab({ hide }: { hide: boolean }) {
                               <td style={{ padding: "8px 12px" }}>{g.label}</td>
                               <td style={{ padding: "8px 12px", textAlign: "right" }}>
                                 {g.parts.map((p) => (
-                                  <span key={p.currency}>{p.amount} {p.currency}</span>
+                                  <span key={p.currency}>{mask(p.amount)} {p.currency}</span>
                                 ))}
                               </td>
-                              <td style={{ padding: "8px 12px", textAlign: "right", fontWeight: 600 }}>{g.convertedStr}</td>
+                              <td style={{ padding: "8px 12px", textAlign: "right", fontWeight: 600 }}>{mask(g.convertedStr)}</td>
                             </tr>
                           ))}
                           <tr>
                             <td style={{ padding: "10px 12px", fontWeight: 600, color: "#9a3412" }}>Всего налогов</td>
                             <td style={{ padding: "10px 12px" }}></td>
-                            <td style={{ padding: "10px 12px", textAlign: "right", fontWeight: 700, color: "#9a3412" }}>{taxSummary.grandStr}</td>
+                            <td style={{ padding: "10px 12px", textAlign: "right", fontWeight: 700, color: "#9a3412" }}>{mask(taxSummary.grandStr)}</td>
                           </tr>
                         </tbody>
                       </table>
