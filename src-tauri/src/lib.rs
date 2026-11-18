@@ -1,4 +1,5 @@
-mod loan;
+mod loans;
+mod deposits;
 mod accounts;
 mod commands_data;
 mod commands_rates;
@@ -215,7 +216,23 @@ pub fn run() {
             commands_data::list_operations,
             commands_data::add_operation,
             commands_data::update_operation,
-            commands_data::delete_operation
+            commands_data::delete_operation,
+            loans::list_loans,
+            loans::add_loan,
+            loans::delete_loan,
+            loans::repay_loan,
+            loans::list_repayments,
+            loans::delete_repayment,
+            loans::loan_states,
+            loans::loan_schedule,
+            deposits::list_deposits,
+            deposits::add_deposit,
+            deposits::delete_deposit,
+            deposits::list_topups,
+            deposits::add_topup,
+            deposits::delete_topup,
+            deposits::deposit_states,
+            deposits::deposit_schedule
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

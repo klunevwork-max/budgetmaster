@@ -1,5 +1,6 @@
 import { CashFlowTab } from "./CashFlowTab";
 import { LoansTab } from "./LoansTab";
+import { DepositsTab } from "./DepositsTab";
 import { AccountsNewTab } from "./AccountsNewTab";
 import ReportNewTab from "./ReportNewTab";
 import { SnapshotsMatrixTab } from "./SnapshotsMatrix";
@@ -194,11 +195,12 @@ const stickyTabs = {
   display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap" as const, gap: 8
 };
 
-type Tab = "cashflow" | "loans" | "accounts_new" | "rep_new" | "matrix_input" | "cur" | "cur_new" | "rep" | "snap" | "lines" | "ops" | "cats" | "rates";
+type Tab = "cashflow" | "loans" | "deposits" | "accounts_new" | "rep_new" | "matrix_input" | "cur" | "cur_new" | "rep" | "snap" | "lines" | "ops" | "cats" | "rates";
 
 const ALL_TABS: Record<Tab, string> = {
   cashflow: "Денежный поток",
   loans: "Кредиты",
+  deposits: "Депозиты",
   cur: "Актуальные балансы",
   matrix_input: "Ввод (Матрица)",
   cur_new: "Балансы (новый дизайн)",
@@ -313,7 +315,7 @@ export default function Main({
   setExternalSettingsOpen: (v: boolean) => void;
   authSettingsContent?: ReactNode;
 }) {
-  const DEFAULT_ORDER: Tab[] = ["cashflow", "loans", "cur", "matrix_input", "cur_new", "rep", "rep_new", "snap", "lines", "accounts_new", "ops", "cats", "rates"];
+  const DEFAULT_ORDER: Tab[] = ["cashflow", "loans", "deposits", "cur", "matrix_input", "cur_new", "rep", "rep_new", "snap", "lines", "accounts_new", "ops", "cats", "rates"];
   
   const [tabOrder, setTabOrder] = useState<Tab[]>(() => {
     try {
@@ -442,7 +444,7 @@ export default function Main({
       {tab === "rep_new" && <ReportNewTab hide={hide} />}
       {tab === "snap" && <Snapshots hide={hide} />}
       {tab === "lines" && <LinesTab />}
-      {tab === "accounts_new" && <AccountsNewTab hide={hide} />}
+      {tab === "accounts_new" && <AccountsNewTab />}
       {tab === "ops" && <Operations hide={hide} />}
       {tab === "cats" && <Categories />}
       {tab === "rates" && <RatesTab />}
@@ -450,6 +452,7 @@ export default function Main({
 
       {tab === "cashflow" && <CashFlowTab />}
       {tab === "loans" && <LoansTab />}
+      {tab === "deposits" && <DepositsTab />}
     </div>
   );
 }

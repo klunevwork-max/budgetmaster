@@ -1,12 +1,15 @@
-import React, { useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { today } from "./ui";
+
+const fmt = (v: number) => Math.round(v).toLocaleString("ru-RU", { maximumFractionDigits: 0 });
 
 interface LoanState {
   loan_id: number;
-  monthly_payment_scaled: number;
-  remaining_principal: number;
-  interest_portion: number;
-  principal_portion: number;
+  monthly_payment_minor: number;
+  remaining_principal_minor: number;
+  interest_portion_minor: number;
+  principal_portion_minor: number;
 }
 
 export function CashFlowTab() {
@@ -19,15 +22,14 @@ export function CashFlowTab() {
 
   useEffect(() => {
     // Загружаем состояние кредитов на текущую дату
-    const today = new Date().toISOString().split("T")[0];
-    invoke<LoanState[]>("get_loan_states", { as_of: today })
+    invoke<LoanState[]>("loan_states", { asOf: today() })
       .then(setLoanStates)
       .catch(console.error);
   }, []);
 
   // Суммарный ежемесячный платеж по кредитам/ипотеке
   const totalLoanPayments = loanStates.reduce(
-    (acc, s) => acc + s.monthly_payment_scaled / 100, 
+    (acc, s) => acc + s.monthly_payment_minor / 100, 
     0
   );
 
@@ -45,16 +47,16 @@ export function CashFlowTab() {
       <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "16px", marginBottom: "24px" }}>
         <div style={{ background: "#1f2937", padding: "16px", borderRadius: "8px" }}>
           <div style={{ fontSize: "14px", color: "#9ca3af" }}>Общий приход</div>
-          <div style={{ fontSize: "22px", fontWeight: "bold", color: "#16a34a" }}>{totalIncome.toLocaleString()} ₸</div>
+          <div style={{ fontSize: "22px", fontWeight: "bold", color: "#16a34a" }}>{fmt(totalIncome)} ₸</div>
         </div>
         <div style={{ background: "#1f2937", padding: "16px", borderRadius: "8px" }}>
           <div style={{ fontSize: "14px", color: "#9ca3af" }}>Общий расход</div>
-          <div style={{ fontSize: "22px", fontWeight: "bold", color: "#dc2626" }}>{totalExpense.toLocaleString()} ₸</div>
+          <div style={{ fontSize: "22px", fontWeight: "bold", color: "#dc2626" }}>{fmt(totalExpense)} ₸</div>
         </div>
         <div style={{ background: "#1f2937", padding: "16px", borderRadius: "8px" }}>
           <div style={{ fontSize: "14px", color: "#9ca3af" }}>Чистый поток</div>
           <div style={{ fontSize: "22px", fontWeight: "bold", color: netCashFlow >= 0 ? "#16a34a" : "#dc2626" }}>
-            {netCashFlow.toLocaleString()} ₸
+            {fmt(netCashFlow)} ₸
           </div>
         </div>
       </div>
@@ -66,7 +68,7 @@ export function CashFlowTab() {
           <h3 style={{ fontSize: "18px", color: "#16a34a", marginBottom: "16px" }}>🟢 Доходы (Income)</h3>
           <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "12px" }}>
             <span>Основная зарплата</span>
-            <span>{salary.toLocaleString()} ₸</span>
+            <span>{fmt(salary)} ₸</span>
           </div>
           <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "12px", color: "#9ca3af" }}>
             <span>Пассивный доход (депозиты)</span>
@@ -79,15 +81,15 @@ export function CashFlowTab() {
           <h3 style={{ fontSize: "18px", color: "#dc2626", marginBottom: "16px" }}>🔴 Расходы и обязательства</h3>
           <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "12px" }}>
             <span>Жизненные расходы</span>
-            <span>{livingExpenses.toLocaleString()} ₸</span>
+            <span>{fmt(livingExpenses)} ₸</span>
           </div>
           <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "12px" }}>
             <span>Оплата учебы</span>
-            <span>{educationExpenses.toLocaleString()} ₸</span>
+            <span>{fmt(educationExpenses)} ₸</span>
           </div>
           <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "12px", borderTop: "1px solid #374151", paddingTop: "12px" }}>
             <span>Платежи по кредитам / ипотеке</span>
-            <span style={{ color: "#f87171" }}>{totalLoanPayments.toLocaleString()} ₸</span>
+            <span style={{ color: "#f87171" }}>{fmt(totalLoanPayments)} ₸</span>
           </div>
         </div>
       </div>

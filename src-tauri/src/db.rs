@@ -1,10 +1,10 @@
 use anyhow::{bail, Result};
-use rusqlite::Connection;
+use rusqlite::{params, Connection};
 use std::path::Path;
 
 use crate::kdf::key_pragma;
 
-pub const LATEST_VERSION: i64 = 6;
+pub const LATEST_VERSION: i64 = 8;
 
 pub fn open_with_key(path: &Path, key: &[u8; 32], salt: &[u8; 16]) -> Result<Connection> {
     let conn = Connection::open(path)?;
@@ -44,7 +44,38 @@ pub fn migrate(conn: &Connection) -> Result<()> {
         let sql = format!("BEGIN;\n{SCHEMA_V6}\nPRAGMA user_version = 6;\nCOMMIT;");
         if let Err(e) = conn.execute_batch(&sql) { let _ = conn.execute_batch("ROLLBACK;"); return Err(e.into()); }
     }
+    // Ремонт повреждённого/чужого состояния таблицы loans возможен и на уже мигрированной базе
+    let renamed = v7_surgery(conn)?;
+    if v < 7 || renamed {
+        let sql = format!("BEGIN;\n{SCHEMA_V7}\nPRAGMA user_version = 7;\nCOMMIT;");
+        if let Err(e) = conn.execute_batch(&sql) { let _ = conn.execute_batch("ROLLBACK;"); return Err(e.into()); }
+    }
+    if v < 8 {
+        let sql = format!("BEGIN;\n{SCHEMA_V8}\nPRAGMA user_version = {LATEST_VERSION};\nCOMMIT;");
+        if let Err(e) = conn.execute_batch(&sql) { let _ = conn.execute_batch("ROLLBACK;"); return Err(e.into()); }
+    }
     Ok(())
+}
+
+fn columns_of(conn: &Connection, table: &str) -> Result<Vec<String>> {
+    let mut st = conn.prepare("SELECT name FROM pragma_table_info(?1)")?;
+    Ok(st.query_map(params![table], |r| r.get::<_, String>(0))?.collect::<std::result::Result<Vec<_>, _>>()?)
+}
+
+/// Если в базе уже есть таблица loans старой/экспериментальной формы (без principal_minor),
+/// переносим её вместе с loan_payments в *_pre_v7 (данные сохраняются) и создаём чистые таблицы.
+/// Возвращает true, если что-то перенесли (нужно пересоздать таблицы).
+fn v7_surgery(conn: &Connection) -> Result<bool> {
+    let loans = columns_of(conn, "loans")?;
+    if loans.is_empty() || loans.iter().any(|c| c == "principal_minor") {
+        return Ok(false);
+    }
+    conn.execute_batch("DROP TABLE IF EXISTS loan_payments_pre_v7; DROP TABLE IF EXISTS loans_pre_v7;")?;
+    if !columns_of(conn, "loan_payments")?.is_empty() {
+        conn.execute_batch("ALTER TABLE loan_payments RENAME TO loan_payments_pre_v7;")?;
+    }
+    conn.execute_batch("ALTER TABLE loans RENAME TO loans_pre_v7;")?;
+    Ok(true)
 }
 
 const SCHEMA_V1: &str = r#"
@@ -170,3 +201,120 @@ ALTER TABLE balance_lines ADD COLUMN deposit_start_date TEXT;
 ALTER TABLE balance_lines ADD COLUMN deposit_end_date TEXT;
 ALTER TABLE balance_lines ADD COLUMN deposit_payout_mode TEXT DEFAULT 'monthly' CHECK (deposit_payout_mode IN ('monthly','at_maturity'));
 "#;
+
+/// IF NOT EXISTS — чтобы миграция сходилась и в случае, если таблицы уже созданы
+/// прерванным прошлым запуском (создание прошло, user_version не записан).
+const SCHEMA_V7: &str = r#"
+CREATE TABLE IF NOT EXISTS loans (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    name            TEXT NOT NULL,
+    currency        TEXT NOT NULL CHECK (currency IN ('KZT','USD','EUR','RUB')),
+    principal_minor INTEGER NOT NULL CHECK (principal_minor > 0),
+    rate_bp         INTEGER NOT NULL CHECK (rate_bp >= 0 AND rate_bp <= 100000),
+    start_date      TEXT NOT NULL CHECK (start_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+    term_months     INTEGER NOT NULL CHECK (term_months BETWEEN 1 AND 600),
+    kind            TEXT NOT NULL CHECK (kind IN ('annuity','differentiated')),
+    created_at      TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS loan_payments (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    loan_id        INTEGER NOT NULL REFERENCES loans(id) ON DELETE CASCADE,
+    date           TEXT NOT NULL CHECK (date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+    amount_minor   INTEGER NOT NULL CHECK (amount_minor > 0),
+    mode           TEXT NOT NULL CHECK (mode IN ('payment','term')),
+    created_at     TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_payment_loan ON loan_payments(loan_id);
+"#;
+
+/// Вклады: тело, пополнения, период начисления, капитализация или выплата процентов.
+const SCHEMA_V8: &str = r#"
+CREATE TABLE IF NOT EXISTS deposits (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    name            TEXT NOT NULL,
+    currency        TEXT NOT NULL CHECK (currency IN ('KZT','USD','EUR','RUB')),
+    principal_minor INTEGER NOT NULL CHECK (principal_minor > 0),
+    rate_bp         INTEGER NOT NULL CHECK (rate_bp >= 0 AND rate_bp <= 100000),
+    start_date      TEXT NOT NULL CHECK (start_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+    term_months     INTEGER NOT NULL CHECK (term_months BETWEEN 1 AND 600),
+    accrual_months  INTEGER NOT NULL CHECK (accrual_months IN (1,3,6,12)),
+    capitalize      INTEGER NOT NULL DEFAULT 1 CHECK (capitalize IN (0,1)),
+    created_at      TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS deposit_topups (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    deposit_id   INTEGER NOT NULL REFERENCES deposits(id) ON DELETE CASCADE,
+    date         TEXT NOT NULL CHECK (date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+    amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
+    created_at   TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_topup_deposit ON deposit_topups(deposit_id);
+"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrate_to_v7_and_idempotent() {
+        let c = Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap();
+        let v: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, LATEST_VERSION);
+        migrate(&c).unwrap(); // повторный вызов ничего не делает
+    }
+
+    #[test]
+    fn migrate_v7_converges_when_tables_preexist() {
+        // Симуляция прерванной миграции: таблицы v7 уже есть, но user_version остался на 6
+        let c = Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap();
+        c.execute_batch("PRAGMA user_version = 6;").unwrap();
+        migrate(&c).unwrap(); // должно пройти без «table loans already exists»
+        let v: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, LATEST_VERSION);
+        let n: i64 = c.query_row("SELECT count(*) FROM sqlite_master WHERE name IN ('loans','loan_payments','idx_payment_loan')", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 3);
+    }
+
+    #[test]
+    fn migrate_v8_creates_deposit_tables() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch("PRAGMA user_version = 7;").unwrap();
+        migrate(&c).unwrap();
+        let n: i64 = c.query_row("SELECT count(*) FROM sqlite_master WHERE name IN ('deposits','deposit_topups','idx_topup_deposit')", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 3);
+        migrate(&c).unwrap(); // идемпотентно
+        let v: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, LATEST_VERSION);
+    }
+
+    #[test]
+    fn migrate_v7_survives_foreign_loans_table() {
+        // Старая «loans» из эксперимента с другими колонками: не должна ломать миграцию,
+        // данные сохраняются в loans_pre_v7; то же чинит и уже «мигрированную» базу (v=7)
+        for v in [6i64, 7] {
+            let c = Connection::open_in_memory().unwrap();
+            c.execute_batch(
+                "CREATE TABLE loans (id INTEGER PRIMARY KEY, principal_scaled INTEGER, rate_bps INTEGER, loan_type TEXT);
+                 CREATE TABLE loan_payments (id INTEGER PRIMARY KEY, loan_id INTEGER, paid INTEGER);
+                 PRAGMA user_version = 6;",
+            )
+            .unwrap();
+            if v == 7 {
+                c.execute_batch("PRAGMA user_version = 7;").unwrap();
+            }
+            migrate(&c).unwrap();
+            let cols = columns_of(&c, "loans").unwrap();
+            assert!(cols.iter().any(|x| x == "principal_minor"), "v{v}: {cols:?}");
+            assert!(columns_of(&c, "loans_pre_v7").unwrap().iter().any(|x| x == "principal_scaled"));
+            let got: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+            assert_eq!(got, LATEST_VERSION);
+            // повторный migrate ничего больше не переносит
+            migrate(&c).unwrap();
+            assert_eq!(columns_of(&c, "loans").unwrap().len(), cols.len());
+        }
+    }
+}
