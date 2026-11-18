@@ -93,6 +93,7 @@ export function DateText(props: { value: string; onChange: (iso: string) => void
     return m ? [Number(m[1]), Number(m[2])] : [new Date().getFullYear(), new Date().getMonth() + 1];
   });
   const root = useRef<HTMLSpanElement>(null);
+  const [flip, setFlip] = useState<{ x: boolean; up: boolean }>({ x: false, up: false });
 
   useEffect(() => { setText(isoToUi(props.value)); }, [props.value]);
 
@@ -128,6 +129,16 @@ export function DateText(props: { value: string; onChange: (iso: string) => void
     setView([y, m]);
   }
 
+  function toggleOpen() {
+    if (!open) {
+      const m = /^(\d{4})-(\d{2})-\d{2}$/.exec(props.value);
+      if (m) setView([Number(m[1]), Number(m[2])]);
+      const r = root.current?.getBoundingClientRect();
+      if (r) setFlip({ x: r.left + 256 > window.innerWidth, up: r.bottom + 280 > window.innerHeight });
+    }
+    setOpen(!open);
+  }
+
   const [vy, vm] = view;
   const offset = (new Date(vy, vm - 1, 1).getDay() + 6) % 7; // Пн=0
   const daysIn = new Date(vy, vm, 0).getDate();
@@ -136,9 +147,9 @@ export function DateText(props: { value: string; onChange: (iso: string) => void
   const preBtn = { padding: "4px 8px", borderRadius: 6, border: "1px solid #4b5563", background: "#1f2937", color: "#e5e7eb", cursor: "pointer", fontSize: 12 };
 
   return (
-    <span ref={root} style={{ position: "relative", display: "inline-block", width: "100%" }}>
+    <span ref={root} style={{ position: "relative", display: "inline-block" }}>
       <input
-        style={{ ...props.style, paddingRight: 32 }}
+        style={{ ...props.style, width: 128, paddingRight: 26, boxSizing: "border-box" }}
         disabled={props.disabled}
         inputMode="numeric"
         placeholder="ДД.ММ.ГГГГ"
@@ -157,17 +168,21 @@ export function DateText(props: { value: string; onChange: (iso: string) => void
         type="button"
         disabled={props.disabled}
         title="Выбрать в календаре"
-        onClick={() => {
-          if (!open) {
-            const m = /^(\d{4})-(\d{2})-\d{2}$/.exec(props.value);
-            if (m) setView([Number(m[1]), Number(m[2])]);
-          }
-          setOpen(!open);
-        }}
-        style={{ position: "absolute", right: 2, top: "50%", transform: "translateY(-50%)", background: "transparent", border: "none", cursor: "pointer", fontSize: 14, padding: 2, opacity: props.disabled ? 0.4 : 1 }}
-      >📅</button>
+        onClick={toggleOpen}
+        style={{ position: "absolute", right: 3, top: "50%", transform: "translateY(-50%)", background: "transparent", border: "none", cursor: props.disabled ? "default" : "pointer", padding: 3, color: "#9ca3af", display: "flex", opacity: props.disabled ? 0.4 : 1 }}
+      >
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+          <rect x="3" y="5" width="18" height="16" rx="2" />
+          <path d="M8 3v4M16 3v4M3 10h18" />
+        </svg>
+      </button>
       {open && (
-        <div style={{ position: "absolute", top: "calc(100% + 4px)", left: 0, zIndex: 100, width: 248, background: "#111827", border: "1px solid #374151", borderRadius: 10, padding: 10, boxShadow: "0 8px 24px rgba(0,0,0,.45)", color: "#e5e7eb" }}>
+        <div style={{
+          position: "absolute", zIndex: 100, width: 248,
+          top: flip.up ? "auto" : "calc(100% + 4px)", bottom: flip.up ? "calc(100% + 4px)" : "auto",
+          left: flip.x ? "auto" : 0, right: flip.x ? 0 : "auto",
+          background: "#111827", border: "1px solid #374151", borderRadius: 10, padding: 10, boxShadow: "0 8px 24px rgba(0,0,0,.45)", color: "#e5e7eb",
+        }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
             <button type="button" style={navBtn} onClick={() => shift(-1)}>‹</button>
             <b style={{ fontSize: 13 }}>{MONTHS[vm - 1]} {vy}</b>
