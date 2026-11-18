@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { AmountInput, DeleteButton, formatInput, today, whole } from "./ui";
+import { AmountInput, DateText, DeleteButton, formatInput, today, whole } from "./ui";
 
 type Loan = {
   id: number; name: string; currency: string;
@@ -164,7 +164,7 @@ export function LoansTab() {
               <input style={{ ...input, width: 70 }} inputMode="decimal" placeholder="14,5" value={fRate} onChange={(e) => setFRate(e.target.value)} />
             </label>
             <label style={label}>Дата выдачи
-              <input type="date" style={input} value={fStart} onChange={(e) => { setFStart(e.target.value); e.target.blur(); }} />
+              <DateText value={fStart} onChange={setFStart} style={input} />
             </label>
             <label style={label}>Срок, мес.
               <input style={{ ...input, width: 70 }} inputMode="numeric" value={fTerm} onChange={(e) => setFTerm(e.target.value.replace(/\D/g, ""))} />
@@ -258,7 +258,7 @@ export function LoansTab() {
                 <div style={{ marginTop: 16, background: "#0b1220", border: "1px solid #374151", borderRadius: 8, padding: 16 }}>
                   <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "end" }}>
                     <label style={label}>Дата погашения
-                      <input type="date" style={input} value={rDate} onChange={(e) => { setRDate(e.target.value); e.target.blur(); }} />
+                      <DateText value={rDate} onChange={setRDate} style={input} />
                     </label>
                     <label style={label}>Сумма
                       <AmountInput value={rAmount} onChange={setRAmount} placeholder="500 000" />

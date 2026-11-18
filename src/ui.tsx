@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 export const RED = "#c00";
 export const DRAFT_BG = "#fff1a8";
@@ -58,5 +58,56 @@ export function DeleteButton({ onConfirm, text }: { onConfirm: () => void; text?
     </>
   ) : (
     <button onClick={() => setArmed(true)}>{text ?? "Удалить"}</button>
+  );
+}
+
+/** ISO ("2026-05-01") <-> "01.05.2026". */
+export function isoToUi(iso: string): string {
+  return iso ? `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(0, 4)}` : "";
+}
+/// "01.05.2026" / "1.5.2026" -> "2026-05-01"; невалидно -> null.
+export function uiToIso(ui: string): string | null {
+  const m = /^(\d{1,2})\.(\d{1,2})\.(\d{4})$/.exec(ui.trim());
+  if (!m) return null;
+  const dd = +m[1], mm = +m[2], yyyy = +m[3];
+  const dt = new Date(yyyy, mm - 1, dd);
+  if (mm > 12 || dd > 31 || yyyy < 1900 || yyyy > 2999) return null;
+  if (dt.getFullYear() !== yyyy || dt.getMonth() !== mm - 1 || dt.getDate() !== dd) return null;
+  return `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`;
+}
+
+/**
+ * Поле даты вместо нативного календаря (в WebView он не даёт ввести год с
+ * клавиатуры). Формат ДД.ММ.ГГГГ, точки расставляются сами; сохранение — по
+ * Enter или при клике вне поля; невалидный ввод откатывается к прежнему значению.
+ */
+export function DateText(props: { value: string; onChange: (iso: string) => void; style?: React.CSSProperties; disabled?: boolean }) {
+  const [text, setText] = useState(() => isoToUi(props.value));
+  useEffect(() => { setText(isoToUi(props.value)); }, [props.value]);
+
+  function commit() {
+    if (!text.trim()) { props.onChange(""); return; } // пустое поле — сброс значения (фильтры)
+    const iso = uiToIso(text);
+    if (iso) { props.onChange(iso); setText(isoToUi(iso)); }
+    else setText(isoToUi(props.value)); // мусор — откат к сохранённому
+  }
+
+  return (
+    <input
+      style={props.style}
+      disabled={props.disabled}
+      inputMode="numeric"
+      placeholder="ДД.ММ.ГГГГ"
+      value={text}
+      onChange={(e) => {
+        const d = e.target.value.replace(/\D/g, "").slice(0, 8);
+        let out = d;
+        if (d.length > 2) out = `${d.slice(0, 2)}.${d.slice(2)}`;
+        if (d.length > 4) out = `${d.slice(0, 2)}.${d.slice(2, 4)}.${d.slice(4)}`;
+        setText(out);
+      }}
+      onBlur={commit}
+      onKeyDown={(e) => { if (e.key === "Enter") commit(); }}
+    />
   );
 }

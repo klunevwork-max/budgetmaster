@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Amt, AmountInput, DeleteButton, formatInput, today, whole } from "./ui";
+import { AmountInput, Amt, DateText, DeleteButton, formatInput, today, whole } from "./ui";
 
 type Category = { id: number; name: string; type: string; is_interest: boolean };
 type Operation = {
@@ -176,7 +176,7 @@ export function OperationsTab({ hide }: { hide: boolean }) {
           </h3>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 12, alignItems: "end" }}>
             <label style={label}>Дата
-              <input type="date" style={input} value={date} onChange={(e) => { setDate(e.target.value); e.target.blur(); }} disabled={ruleEditId !== null} />
+              <DateText value={date} onChange={setDate} style={input} disabled={ruleEditId !== null} />
             </label>
             <label style={label}>Тип
               <select style={input} value={opType} onChange={(e) => { setOpType(e.target.value); setCatId(""); }} disabled={ruleEditId !== null}>
@@ -232,7 +232,7 @@ export function OperationsTab({ hide }: { hide: boolean }) {
                     <input style={{ ...input, width: 110 }} inputMode="numeric" placeholder="без ограничений" value={count} onChange={(e) => setCount(e.target.value.replace(/\D/g, ""))} />
                   </label>
                   <label style={label}>Повторять до
-                    <input type="date" style={input} value={until} onChange={(e) => { setUntil(e.target.value); e.target.blur(); }} />
+                    <DateText value={until} onChange={setUntil} style={input} />
                   </label>
                 </div>
               )}
@@ -259,7 +259,7 @@ export function OperationsTab({ hide }: { hide: boolean }) {
                   <input style={{ ...input, width: 110 }} inputMode="numeric" placeholder="без ограничений" value={count} onChange={(e) => setCount(e.target.value.replace(/\D/g, ""))} />
                 </label>
                 <label style={label}>Повторять до
-                  <input type="date" style={input} value={until} onChange={(e) => { setUntil(e.target.value); e.target.blur(); }} />
+                  <DateText value={until} onChange={setUntil} style={input} />
                 </label>
               </div>
               <p style={{ fontSize: 12, color: "#6b7280", margin: "10px 0 0 0" }}>
@@ -310,10 +310,10 @@ export function OperationsTab({ hide }: { hide: boolean }) {
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: 12, alignItems: "end", background: "#111827", border: "1px solid #374151", borderRadius: 12, padding: 16, marginBottom: 16 }}>
         <label style={label}>С даты
-          <input type="date" style={input} value={fFrom} onChange={(e) => { setFFrom(e.target.value); e.target.blur(); }} />
+          <DateText value={fFrom} onChange={setFFrom} style={input} />
         </label>
         <label style={label}>По дату
-          <input type="date" style={input} value={fTo} onChange={(e) => { setFTo(e.target.value); e.target.blur(); }} />
+          <DateText value={fTo} onChange={setFTo} style={input} />
         </label>
         <label style={label}>Тип
           <select style={input} value={fType} onChange={(e) => setFType(e.target.value)}>

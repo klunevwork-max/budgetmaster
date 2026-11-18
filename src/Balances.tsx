@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Amt, AmountInput, DRAFT_BG, DeleteButton, bar, cell, cellR, formatInput, today, whole } from "./ui";
+import { AmountInput, Amt, DRAFT_BG, DateText, DeleteButton, bar, cell, cellR, formatInput, today, whole } from "./ui";
 
 const CURRENCIES = ["KZT", "USD", "EUR", "RUB"];
 const REGIONS = [{ v: "KZ", t: "Казахстан" }, { v: "RU", t: "Россия" }];
@@ -93,7 +93,7 @@ export function CurrentTab({ hide }: { hide: boolean }) {
       <p><small>Последняя известная позиция по каждому счёту на выбранную дату. Дата старше 31 дня подсвечивается. Жёлтым выделены черновики: перенесённые, но не подтверждённые остатки.</small></p>
       {msg && <p style={{ color: "#b00" }}>{msg}</p>}
       <div style={bar}>
-        <label>На дату: <input type="date" value={asOf} onChange={(e) => { setAsOf(e.target.value); e.target.blur(); }} /></label>
+        <label>На дату: <DateText value={asOf} onChange={setAsOf} /></label>
         <select value={ownerId} onChange={(e) => setOwnerId(e.target.value)}>
           <option value="">все владельцы</option>
           {owners.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
@@ -429,7 +429,7 @@ export function Snapshots({ hide }: { hide: boolean }) {
           <select value={lineId} onChange={(e) => setLineId(e.target.value)}>
             {lines.map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}
           </select>
-          <input type="date" value={date} onChange={(e) => { setDate(e.target.value); e.target.blur(); }} />
+          <DateText value={date} onChange={setDate} />
           <AmountInput value={amount} onChange={setAmount} />
           <button onClick={save}>{editId === null ? "Добавить" : "Сохранить"}</button>
           {editId !== null && <button onClick={() => { setEditId(null); setAmount(""); }}>Отмена</button>}
@@ -438,7 +438,7 @@ export function Snapshots({ hide }: { hide: boolean }) {
 
       <div style={bar}>
         <b>Перенос остатков:</b>
-        <input type="date" value={copyDate} onChange={(e) => { setCopyDate(e.target.value); e.target.blur(); }} />
+        <DateText value={copyDate} onChange={setCopyDate} />
         <button onClick={copy}>Скопировать балансы на дату</button>
         <small>
           Копируется последняя известная позиция каждого счёта (закрытые, с нулём, пропускаются).

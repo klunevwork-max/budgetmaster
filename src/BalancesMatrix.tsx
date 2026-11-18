@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { whole } from "./ui";
+import { DateText, whole } from "./ui";
 
 type LineDef = {
   line_id: number;
@@ -96,20 +96,18 @@ export function BalancesMatrixTab({ hide: _hide }: { hide: boolean }) {
       }}>
         <div>
           <label style={{ display: "block", fontSize: 12, color: "#6b7280", marginBottom: 4 }}>Период с</label>
-          <input 
-            type="date" 
-            value={startDate} 
-            onChange={(e) => setStartDate(e.target.value)} 
+          <DateText
+            value={startDate}
+            onChange={setStartDate}
             style={{ padding: "6px 10px", borderRadius: 6, border: "1px solid #d1d5db", background: "#f9fafb" }}
           />
         </div>
 
         <div>
           <label style={{ display: "block", fontSize: 12, color: "#6b7280", marginBottom: 4 }}>Период по</label>
-          <input 
-            type="date" 
-            value={endDate} 
-            onChange={(e) => setEndDate(e.target.value)} 
+          <DateText
+            value={endDate}
+            onChange={setEndDate}
             style={{ padding: "6px 10px", borderRadius: 6, border: "1px solid #d1d5db", background: "#f9fafb" }}
           />
         </div>

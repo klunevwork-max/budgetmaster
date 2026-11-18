@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { whole } from "./ui";
+import { DateText, whole } from "./ui";
 
 type Item = { id: number; name: string };
 type LineBalance = {
@@ -99,7 +99,7 @@ export function BalancesNewTab({ hide }: { hide: boolean }) {
       <div style={{ background: "#ffffff", border: "1px solid #e5e7eb", borderRadius: 12, padding: "16px 20px", marginBottom: 20, boxShadow: "0 1px 3px rgba(0,0,0,0.05)", display: "flex", flexWrap: "wrap", gap: 16, alignItems: "center" }}>
         <div>
           <label style={{ display: "block", fontSize: 12, color: "#6b7280", marginBottom: 4 }}>На дату</label>
-          <input type="date" value={asOf} onChange={(e) => setAsOf(e.target.value)} style={{ padding: "6px 10px", borderRadius: 6, border: "1px solid #d1d5db", background: "#f9fafb" }} />
+          <DateText value={asOf} onChange={setAsOf} style={{ padding: "6px 10px", borderRadius: 6, border: "1px solid #d1d5db", background: "#f9fafb" }} />
         </div>
         <div>
           <label style={{ display: "block", fontSize: 12, color: "#6b7280", marginBottom: 4 }}>Владелец</label>

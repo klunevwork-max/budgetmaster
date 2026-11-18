@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Amt, cell, cellR, today, whole } from "./ui";
+import { Amt, DateText, cell, cellR, today, whole } from "./ui";
 
 type Cur = { currency: string; start: string; end: string; delta: string };
 type OpsCur = { currency: string; income: string; expense: string };
@@ -60,21 +60,19 @@ export default function ReportNewTab({ hide }: { hide: boolean }) {
         <div style={{ display: "flex", gap: 16, alignItems: "center", flexWrap: "wrap" }}>
           <div>
             <label style={{ display: "block", fontSize: 12, color: "#6b7280", marginBottom: 4 }}>Дата отчёта</label>
-            <input 
-              type="date" 
-              value={end} 
-              onChange={(e) => { setEnd(e.target.value); e.target.blur(); }} 
-              style={{ padding: "6px 10px", borderRadius: 6, border: "1px solid #d1d5db", background: "#f9fafb" }} 
+            <DateText
+              value={end}
+              onChange={setEnd}
+              style={{ padding: "6px 10px", borderRadius: 6, border: "1px solid #d1d5db", background: "#f9fafb" }}
             />
           </div>
           <div>
             <label style={{ display: "block", fontSize: 12, color: "#6b7280", marginBottom: 4 }}>Начало периода</label>
-            <input 
-              type="date" 
-              value={auto ? (rep?.start_date ?? "") : start} 
-              disabled={auto} 
-              onChange={(e) => { setStart(e.target.value); e.target.blur(); }} 
-              style={{ padding: "6px 10px", borderRadius: 6, border: "1px solid #d1d5db", background: auto ? "#f3f4f6" : "#f9fafb" }} 
+            <DateText
+              value={auto ? (rep?.start_date ?? "") : start}
+              onChange={setStart}
+              style={{ padding: "6px 10px", borderRadius: 6, border: "1px solid #d1d5db", background: auto ? "#f3f4f6" : "#f9fafb" }}
+              disabled={auto}
             />
           </div>
         </div>

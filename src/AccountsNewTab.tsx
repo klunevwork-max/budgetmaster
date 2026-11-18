@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { DeleteButton, today } from "./ui";
+import { DateText, DeleteButton, today } from "./ui";
 
 const CURRENCIES = ["KZT", "USD", "EUR", "RUB"];
 const REGIONS = [{ v: "KZ", t: "Казахстан" }, { v: "RU", t: "Россия" }];
@@ -174,11 +174,11 @@ export function AccountsNewTab() {
               </div>
               <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                 <span style={{ fontSize: 11, color: "#6b7280" }}>Дата начала</span>
-                <input type="date" value={depositStartDate} onChange={(e) => setDepositStartDate(e.target.value)} style={{ padding: "6px 8px", borderRadius: 6, border: "1px solid #d1d5db" }} />
+                <DateText value={depositStartDate} onChange={setDepositStartDate} style={{ padding: "6px 8px", borderRadius: 6, border: "1px solid #d1d5db" }} />
               </div>
               <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                 <span style={{ fontSize: 11, color: "#6b7280" }}>Дата конца (пусто — бессрочный)</span>
-                <input type="date" value={depositEndDate} onChange={(e) => setDepositEndDate(e.target.value)} style={{ padding: "6px 8px", borderRadius: 6, border: "1px solid #d1d5db" }} />
+                <DateText value={depositEndDate} onChange={setDepositEndDate} style={{ padding: "6px 8px", borderRadius: 6, border: "1px solid #d1d5db" }} />
               </div>
               <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                 <span style={{ fontSize: 11, color: "#6b7280" }}>Выплата процентов</span>

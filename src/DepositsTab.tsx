@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { AmountInput, DeleteButton, formatInput, today, whole } from "./ui";
+import { AmountInput, DateText, DeleteButton, formatInput, today, whole } from "./ui";
 
 type Deposit = {
   id: number; name: string; currency: string;
@@ -170,7 +170,7 @@ export function DepositsTab() {
               <input style={{ ...input, width: 70 }} inputMode="decimal" placeholder="14,5" value={fRate} onChange={(e) => setFRate(e.target.value)} />
             </label>
             <label style={label}>Дата открытия
-              <input type="date" style={input} value={fStart} onChange={(e) => { setFStart(e.target.value); e.target.blur(); }} />
+              <DateText value={fStart} onChange={setFStart} style={input} />
             </label>
             <label style={label}>Срок, мес.
               <input style={{ ...input, width: 70 }} inputMode="numeric" value={fTerm} onChange={(e) => setFTerm(e.target.value.replace(/\D/g, ""))} />
@@ -277,7 +277,7 @@ export function DepositsTab() {
                 <div style={{ marginTop: 16, background: "#0b1220", border: "1px solid #374151", borderRadius: 8, padding: 16 }}>
                   <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "end" }}>
                     <label style={label}>Дата пополнения
-                      <input type="date" style={input} value={tDate} min={dep.start_date} max={dep.end_date} onChange={(e) => { setTDate(e.target.value); e.target.blur(); }} />
+                      <DateText value={tDate} onChange={setTDate} style={input} />
                     </label>
                     <label style={label}>Сумма
                       <AmountInput value={tAmount} onChange={setTAmount} placeholder="200 000" />

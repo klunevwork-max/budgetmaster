@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Amt, bar, cell, cellR, today } from "./ui";
+import { Amt, DateText, bar, cell, cellR, today } from "./ui";
 
 type Cur = { currency: string; start: string; end: string; delta: string };
 type OpsCur = { currency: string; income: string; expense: string };
@@ -56,7 +56,7 @@ export default function ReportTab({ hide }: { hide: boolean }) {
       {msg && <p style={{ color: "#b00" }}>{msg}</p>}
 
       <div style={bar}>
-        <label>Дата отчёта: <input type="date" value={end} onChange={(e) => setEnd(e.target.value)} /></label>
+        <label>Дата отчёта: <DateText value={end} onChange={setEnd} /></label>
         <label>
           <input
             type="checkbox"
@@ -66,7 +66,7 @@ export default function ReportTab({ hide }: { hide: boolean }) {
         </label>
         <label>
           Начало:{" "}
-          <input type="date" value={auto ? (rep?.start_date ?? "") : start} disabled={auto} onChange={(e) => setStart(e.target.value)} />
+          <DateText value={auto ? (rep?.start_date ?? "") : start} onChange={setStart} disabled={auto} />
         </label>
         <select value={mode} onChange={(e) => setMode(e.target.value as Mode)}>
           <option value="both">С переоценкой и без</option>

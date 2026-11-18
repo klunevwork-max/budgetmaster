@@ -11,7 +11,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { CurrentTab, LinesTab, Snapshots } from "./Balances";
 import { BalancesNewTab } from "./BalancesNew";
 import ReportTab from "./ReportTab";
-import { DeleteButton, bar, cell, today } from "./ui";
+import { DateText, DeleteButton, bar, cell, today } from "./ui";
 
 
 type Category = { id: number; name: string; type: string; is_interest: boolean };
@@ -186,10 +186,10 @@ function RatesTab() {
             </select>
           </label>
           <label style={rLabel}>Загрузка с
-            <input type="date" style={rInput} value={from} max={to} onChange={(e) => { setFrom(e.target.value); e.target.blur(); }} />
+            <DateText value={from} onChange={setFrom} style={rInput} />
           </label>
           <label style={rLabel}>по
-            <input type="date" style={rInput} value={to} min={from} max={today()} onChange={(e) => { setTo(e.target.value); e.target.blur(); }} />
+            <DateText value={to} onChange={setTo} style={rInput} />
           </label>
           <button style={{ ...rBtn, opacity: loading ? 0.6 : 1 }} onClick={handleFetchRange} disabled={loading}>
             {loading ? `Загрузка… ${prog}` : "Загрузить за период"}
