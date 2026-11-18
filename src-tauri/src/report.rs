@@ -125,7 +125,8 @@ fn cur_pos(c: &str) -> usize {
 }
 
 fn fmt_rate(rs: i64) -> String {
-    format!("{}.{:04}", rs / SCALE, (rs % SCALE) / 100)
+    let cents = i64::try_from(div_round_half_even(rs as i128, 10_000)).unwrap_or(0);
+    format!("{}.{:02}", cents / 100, (cents % 100).abs())
 }
 
 fn fmt_signed(rs: i64) -> String {
@@ -667,7 +668,7 @@ mod tests {
         assert_eq!(rep.reval_rows.len(), 1);
         let r = &rep.reval_rows[0];
         assert_eq!((r.currency.as_str(), r.rate_start.as_deref(), r.rate_end.as_deref(), r.rate_delta.as_deref()),
-            ("USD", Some("480.0000"), Some("500.0000"), Some("+20.0000")));
+            ("USD", Some("480.00"), Some("500.00"), Some("+20.00")));
         assert_eq!(r.effect.as_deref(), Some(format_grouped(20_000_000).as_str()));
         assert_eq!(rep.reval_effect, r.effect);
         // движение без пересчёта = расходы и доходы по курсу конца периода:
