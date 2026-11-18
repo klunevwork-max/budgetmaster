@@ -4,7 +4,7 @@ use std::path::Path;
 
 use crate::kdf::key_pragma;
 
-pub const LATEST_VERSION: i64 = 10;
+pub const LATEST_VERSION: i64 = 11;
 
 pub fn open_with_key(path: &Path, key: &[u8; 32], salt: &[u8; 16]) -> Result<Connection> {
     let conn = Connection::open(path)?;
@@ -97,6 +97,12 @@ pub fn migrate(conn: &Connection) -> Result<()> {
         ] {
             let _ = conn.execute(ddl, []); // повтор после прерванной миграции — уже создано, игнорируем
         }
+        let sql = format!("BEGIN;\nPRAGMA user_version = {LATEST_VERSION};\nCOMMIT;");
+        if let Err(e) = conn.execute_batch(&sql) { let _ = conn.execute_batch("ROLLBACK;"); return Err(e.into()); }
+    }
+    if v < 11 {
+        // Категории-налоги: помечаются, чтобы в отчёте можно было «исключить налоги».
+        let _ = conn.execute("ALTER TABLE categories ADD COLUMN is_tax INTEGER NOT NULL DEFAULT 0", []);
         let sql = format!("BEGIN;\nPRAGMA user_version = {LATEST_VERSION};\nCOMMIT;");
         if let Err(e) = conn.execute_batch(&sql) { let _ = conn.execute_batch("ROLLBACK;"); return Err(e.into()); }
     }

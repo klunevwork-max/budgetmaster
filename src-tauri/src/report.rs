@@ -1,13 +1,19 @@
+//! Отчёт о движении баланса за период (начало; конец].
+//! Все сводные величины пересчитываются в валюту отчёта (rc); по умолчанию KZT.
+//! Курсы — НБРК (кэш в БД + докачка до построения).
+
 use anyhow::{anyhow, bail, Result};
 use rusqlite::{params, Connection};
 use serde::Serialize;
 use std::collections::HashMap;
-use chrono::Datelike;
 
 use crate::data::CURRENCIES;
 use crate::dates::validate_date;
 use crate::money::{div_round_half_even, format_grouped};
 use crate::rates::{self, Rate, SCALE};
+
+/// «Валютный резерв» — как на экране балансов: USD и EUR вне основных активов.
+pub const RESERVES: [&str; 2] = ["USD", "EUR"];
 
 pub struct Period {
     pub start: String,
@@ -16,19 +22,26 @@ pub struct Period {
     pub no_earlier: bool,
 }
 
+/// Настройки отчёта: валюта итогов и что исключать.
+#[derive(Clone, Debug)]
+pub struct ReportOpts {
+    pub rc: String,
+    pub no_taxes: bool,
+    pub no_reserves: bool,
+}
+
+impl Default for ReportOpts {
+    fn default() -> Self {
+        ReportOpts { rc: "KZT".into(), no_taxes: false, no_reserves: false }
+    }
+}
+
 #[derive(Serialize)]
 pub struct ReportCurrency {
     pub currency: String,
     pub start: String,
     pub end: String,
     pub delta: String,
-}
-
-#[derive(Serialize)]
-pub struct OpsCurrency {
-    pub currency: String,
-    pub income: String,
-    pub expense: String,
 }
 
 #[derive(Serialize)]
@@ -41,23 +54,66 @@ pub struct ReportRate {
     pub gap_days: i64,
 }
 
+/// Строка таблицы переоценки: остаток на начало, кросс-курсы к валюте отчёта на начало/конец,
+/// дельта курса и эффект в валюте отчёта.
+#[derive(Serialize)]
+pub struct RevalRow {
+    pub currency: String,
+    pub bal_start: String,
+    pub rate_start: Option<String>,
+    pub rate_end: Option<String>,
+    pub rate_delta: Option<String>,
+    pub effect: Option<String>,
+}
+
+/// Движение за период: проводка операции или начисление по вкладу (для всплывающего списка).
+#[derive(Serialize)]
+pub struct Movement {
+    pub date: String,
+    /// "income" | "expense" | "deposit"
+    pub kind: String,
+    pub currency: String,
+    pub amount: String,
+    #[serde(skip)]
+    pub amount_minor: i64,
+    /// категория операции или название вклада
+    pub label: Option<String>,
+    pub comment: Option<String>,
+}
+
+/// Итоги движений по одной валюте: суммы в родной валюте и пересчёт в валюту отчёта
+/// (None — не хватило курса на какую-то дату).
+#[derive(Serialize)]
+pub struct FlowRow {
+    pub currency: String,
+    pub income: String,
+    pub expense: String,
+    pub deposit: String,
+    pub income_rc: Option<String>,
+    pub expense_rc: Option<String>,
+    pub deposit_rc: Option<String>,
+    pub net_rc: Option<String>,
+}
+
 #[derive(Serialize)]
 pub struct Report {
     pub start_date: String,
     pub end_date: String,
     pub auto_start: bool,
+    pub report_currency: String,
     pub currencies: Vec<ReportCurrency>,
     pub delta_with_reval: Option<String>,
     pub delta_no_reval: Option<String>,
     pub reval_effect: Option<String>,
-    pub ops_income: String,
-    pub ops_expense: String,
-    pub deposit_real_income: String,
-    pub ops_net: String,
+    pub reval_rows: Vec<RevalRow>,
+    pub flows: Vec<FlowRow>,
+    pub income_total: Option<String>,
+    pub expense_total: Option<String>,
+    pub deposit_total: Option<String>,
+    pub net_total: Option<String>,
+    pub movements: Vec<Movement>,
     pub ops_count: usize,
     pub ops_excluded: usize,
-    pub ops_by_currency: Vec<OpsCurrency>,
-    pub virtual_monthly: String,
     pub unmarked_with_reval: Option<String>,
     pub unmarked_no_reval: Option<String>,
     pub rates: Vec<ReportRate>,
@@ -72,9 +128,12 @@ fn fmt_rate(rs: i64) -> String {
     format!("{}.{:04}", rs / SCALE, (rs % SCALE) / 100)
 }
 
-fn scaled_str(v: i128) -> Result<String> {
-    let m = i64::try_from(div_round_half_even(v, SCALE as i128)).map_err(|_| anyhow!("Переполнение суммы"))?;
-    Ok(format_grouped(m))
+fn fmt_signed(rs: i64) -> String {
+    if rs >= 0 { format!("+{}", fmt_rate(rs)) } else { format!("−{}", fmt_rate(-rs)) }
+}
+
+fn fmt_minor(v: i128) -> Result<String> {
+    Ok(format_grouped(i64::try_from(v).map_err(|_| anyhow!("Переполнение суммы"))?))
 }
 
 fn report_rate(kind: &str, cur: &str, r: &Rate, as_of: &str) -> ReportRate {
@@ -112,7 +171,9 @@ pub fn resolve_period(conn: &Connection, end: &str, start: Option<&str>) -> Resu
     }
 }
 
-pub fn needed_dates(conn: &Connection, p: &Period) -> Result<Vec<String>> {
+/// Даты, на которые понадобятся курсы НБРК: границы периода и все даты движений
+/// в валюте, отличной от валюты отчёта.
+pub fn needed_dates(conn: &Connection, p: &Period, opts: &ReportOpts) -> Result<Vec<String>> {
     let mut v = vec![p.start.clone(), p.end.clone()];
     let mut st = conn.prepare(
         "SELECT DISTINCT date FROM operations WHERE date > ?1 AND date <= ?2 AND currency <> 'KZT'",
@@ -121,13 +182,29 @@ pub fn needed_dates(conn: &Connection, p: &Period) -> Result<Vec<String>> {
     for d in rows {
         v.push(d?);
     }
+    let (deps, _) = deposit_interest_in_period(conn, &p.start, &p.end, &opts.rc)?;
+    for d in deps {
+        v.push(d.date);
+    }
     v.sort();
     v.dedup();
     Ok(v)
 }
 
-fn line_currencies(conn: &Connection) -> Result<Vec<String>> {
-    let mut st = conn.prepare("SELECT DISTINCT currency FROM balance_lines")?;
+fn line_where(opts: &ReportOpts) -> String {
+    let mut w = String::from(" WHERE 1=1");
+    if opts.no_taxes {
+        w.push_str(" AND l.is_tax = 0");
+    }
+    if opts.no_reserves {
+        w.push_str(" AND l.currency NOT IN ('USD','EUR')");
+    }
+    w
+}
+
+fn line_currencies(conn: &Connection, opts: &ReportOpts) -> Result<Vec<String>> {
+    let sql = format!("SELECT DISTINCT currency FROM balance_lines l{}", line_where(opts));
+    let mut st = conn.prepare(&sql)?;
     let mut v = st
         .query_map([], |r| r.get::<_, String>(0))?
         .collect::<std::result::Result<Vec<String>, _>>()?;
@@ -135,13 +212,15 @@ fn line_currencies(conn: &Connection) -> Result<Vec<String>> {
     Ok(v)
 }
 
-fn balances_on(conn: &Connection, date: &str) -> Result<HashMap<String, i64>> {
-    let mut st = conn.prepare(
+fn balances_on(conn: &Connection, date: &str, opts: &ReportOpts) -> Result<HashMap<String, i64>> {
+    let sql = format!(
         "SELECT l.currency,
                 sum((SELECT s.amount_minor FROM balance_snapshots s
                       WHERE s.line_id = l.id AND s.date <= ?1 AND s.is_draft = 0 ORDER BY s.date DESC LIMIT 1))
-         FROM balance_lines l GROUP BY l.currency",
-    )?;
+         FROM balance_lines l{} GROUP BY l.currency",
+        line_where(opts)
+    );
+    let mut st = conn.prepare(&sql)?;
     let rows = st.query_map(params![date], |r| {
         Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?.unwrap_or(0)))
     })?;
@@ -185,113 +264,93 @@ impl<'a> RateBook<'a> {
         self.cache.insert(key, v.clone());
         Ok(v)
     }
-}
 
-pub struct DepositAccrualResult {
-    pub real_income: i128,
-    pub virtual_accrual: i128,
-}
-
-pub fn calculate_deposit_accruals(
-    conn: &Connection, 
-    report_end_date: &str
-) -> Result<DepositAccrualResult> {
-    let mut stmt = conn.prepare(
-        "SELECT l.id, l.currency, 
-                (SELECT s.amount_minor FROM balance_snapshots s WHERE s.line_id = l.id AND s.date <= ?1 AND s.is_draft = 0 ORDER BY s.date DESC LIMIT 1) as current_amount,
-                l.interest_rate_bps, 
-                COALESCE(l.deposit_start_date, '2026-11-01'), 
-                l.deposit_end_date, 
-                COALESCE(l.deposit_payout_mode, 'monthly')
-         FROM balance_lines l
-         WHERE l.is_deposit = 1 AND l.interest_rate_bps > 0"
-    )?;
-
-    let report_end = chrono::NaiveDate::parse_from_str(report_end_date, "%Y-%m-%d")?;
-    let mut real_total: i128 = 0;
-    let mut virtual_total: i128 = 0;
-
-    let rows = stmt.query_map(params![report_end_date], |r| {
-        Ok((
-            r.get::<_, i64>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, Option<i64>>(2)?.unwrap_or(0),
-            r.get::<_, i64>(3)?,
-            r.get::<_, String>(4)?,
-            r.get::<_, Option<String>>(5)?,
-            r.get::<_, String>(6)?,
-        ))
-    })?;
-
-    for row in rows {
-        let (_id, _currency, amount, rate_bps, start_str, end_opt, payout_mode) = row?;
-        if amount <= 0 { continue; }
-
-        let start_date = chrono::NaiveDate::parse_from_str(&start_str, "%Y-%m-%d")?;
-        let end_date = match &end_opt {
-            Some(e) if !e.is_empty() => chrono::NaiveDate::parse_from_str(e, "%Y-%m-%d")?,
-            _ => report_end,
-        };
-
-        if start_date >= report_end { continue; }
-
-        if payout_mode == "at_maturity" {
-            let maturity_date = match &end_opt {
-                Some(e) if !e.is_empty() => chrono::NaiveDate::parse_from_str(e, "%Y-%m-%d").unwrap_or(start_date),
-                _ => start_date + chrono::Duration::days(365),
-            };
-
-            // 1. Реальный доход: с начала депозита по текущую дату отчёта (но не позже maturity_date)
-            let real_target = report_end.min(maturity_date);
-            let real_days = (real_target - start_date).num_days().max(0) as i128;
-            let real_accrued = (amount as i128 * rate_bps as i128 * real_days) / (365 * 10000);
-            real_total += real_accrued;
-
-            // 2. Виртуальный (будущий) доход: с текущей даты отчёта до даты maturity_date (если отчёт еще до конца срока)
-            if report_end < maturity_date {
-                let future_days = (maturity_date - report_end).num_days().max(0) as i128;
-                let future_accrued = (amount as i128 * rate_bps as i128 * future_days) / (365 * 10000);
-                virtual_total += future_accrued;
-            }
-        } else {
-            let limit_date = report_end.min(end_date);
-            let mut curr = chrono::NaiveDate::from_ymd_opt(start_date.year(), start_date.month(), 1).unwrap();
-            if curr < start_date {
-                curr = curr.succ_opt().unwrap();
-            }
-
-            while curr <= limit_date {
-                let prev_month_start = chrono::NaiveDate::from_ymd_opt(
-                    if curr.month() == 1 { curr.year() - 1 } else { curr.year() },
-                    if curr.month() == 1 { 12 } else { curr.month() - 1 },
-                    1
-                ).unwrap().max(start_date);
-
-                let days_in_period = (curr - prev_month_start).num_days().max(0) as i128;
-                let monthly_accrued = (amount as i128 * rate_bps as i128 * days_in_period) / (365 * 10000);
-
-                if curr <= report_end {
-                    real_total += monthly_accrued;
-                } else {
-                    virtual_total += monthly_accrued;
-                }
-
-                curr = if curr.month() == 12 {
-                    chrono::NaiveDate::from_ymd_opt(curr.year() + 1, 1, 1).unwrap()
-                } else {
-                    chrono::NaiveDate::from_ymd_opt(curr.year(), curr.month() + 1, 1).unwrap()
-                };
-            }
+    /// Сумма `minor` в валюте `cur` на дату `date`, пересчитанная в валюту `rc` (минорные единицы rc).
+    fn value_in(&mut self, minor: i64, cur: &str, rc: &str, date: &str) -> Result<Option<i64>> {
+        if cur == rc {
+            return Ok(Some(minor));
         }
+        let a = self.get(cur, date)?;
+        let b = self.get(rc, date)?;
+        Ok(match (a, b) {
+            (Some(a), Some(b)) => i64::try_from(
+                div_round_half_even(minor as i128 * a.rate_scaled as i128, b.rate_scaled as i128),
+            ).ok(),
+            _ => None,
+        })
     }
 
-    Ok(DepositAccrualResult {
-        real_income: real_total,
-        virtual_accrual: virtual_total,
-    })
+    /// Кросс-курс: сколько `rc` стоит 1 единица `cur` (×1e6).
+    fn cross(&mut self, cur: &str, rc: &str, date: &str) -> Result<Option<i64>> {
+        if cur == rc {
+            return Ok(Some(SCALE));
+        }
+        let a = self.get(cur, date)?;
+        let b = self.get(rc, date)?;
+        Ok(match (a, b) {
+            (Some(a), Some(b)) => i64::try_from(
+                div_round_half_even(a.rate_scaled as i128 * SCALE as i128, b.rate_scaled as i128),
+            ).ok(),
+            _ => None,
+        })
+    }
 }
 
-pub fn build(conn: &Connection, p: &Period) -> Result<Report> {
+/// Начисления по вкладам (таблица deposits), попавшие в период (start; end].
+/// Возвращает строки движений и даты, для которых нужен курс (отличная от rc валюта вклада).
+pub fn deposit_interest_in_period(
+    conn: &Connection,
+    start: &str,
+    end: &str,
+    rc: &str,
+) -> Result<(Vec<Movement>, Vec<String>)> {
+    use crate::deposits::{all_deposits, simulate};
+    let mut out: Vec<Movement> = Vec::new();
+    let mut dates: Vec<String> = Vec::new();
+    for dep in all_deposits(conn)? {
+        if dep.rate_bp <= 0 { continue }
+        for row in simulate(conn, &dep, end)? {
+            if row.status != "paid" || row.date.as_str() <= start || row.date.as_str() > end { continue }
+            if row.interest_minor == 0 { continue }
+            if dep.currency != rc { dates.push(row.date.clone()) }
+            out.push(Movement {
+                date: row.date,
+                kind: "deposit".to_string(),
+                currency: dep.currency.clone(),
+                amount: format_grouped(row.interest_minor),
+                amount_minor: row.interest_minor,
+                label: Some(dep.name.clone()),
+                comment: None,
+            });
+        }
+    }
+    out.sort_by(|a, b| a.date.cmp(&b.date).then_with(|| a.label.cmp(&b.label)));
+    dates.sort();
+    dates.dedup();
+    Ok((out, dates))
+}
+
+struct FlowAcc {
+    income: i64,
+    expense: i64,
+    deposit: i64,
+    income_rc: i128,
+    expense_rc: i128,
+    deposit_rc: i128,
+    rc_ok: bool,
+}
+
+impl Default for FlowAcc {
+    fn default() -> Self {
+        FlowAcc { income: 0, expense: 0, deposit: 0, income_rc: 0, expense_rc: 0, deposit_rc: 0, rc_ok: true }
+    }
+}
+
+pub fn build(conn: &Connection, p: &Period, opts: &ReportOpts) -> Result<Report> {
+    if !CURRENCIES.contains(&opts.rc.as_str()) {
+        bail!("Недопустимая валюта отчёта");
+    }
+    let rc = opts.rc.as_str();
     let mut warnings: Vec<String> = Vec::new();
     if p.no_earlier {
         warnings.push(
@@ -303,15 +362,17 @@ pub fn build(conn: &Connection, p: &Period) -> Result<Report> {
     }
     snapshot_warning(conn, "конец периода", &p.end, &mut warnings)?;
 
-    let currencies = line_currencies(conn)?;
-    let bal_start = balances_on(conn, &p.start)?;
-    let bal_end = balances_on(conn, &p.end)?;
+    let currencies = line_currencies(conn, opts)?;
+    let bal_start = balances_on(conn, &p.start, opts)?;
+    let bal_end = balances_on(conn, &p.end, opts)?;
     let mut book = RateBook::new(conn);
 
     let (mut with_end, mut with_start, mut no_reval) = (0i128, 0i128, 0i128);
     let (mut ok_with, mut ok_no) = (true, true);
     let mut used: Vec<ReportRate> = Vec::new();
     let mut rows: Vec<ReportCurrency> = Vec::new();
+    // для таблицы переоценки: остаток на начало и кросс-курсы на границы периода
+    let mut reval: HashMap<String, (i64, Option<i64>, Option<i64>)> = HashMap::new();
 
     for cur in &currencies {
         let bs = bal_start.get(cur).copied().unwrap_or(0);
@@ -323,34 +384,41 @@ pub fn build(conn: &Connection, p: &Period) -> Result<Report> {
             end: format_grouped(be),
             delta: format_grouped(delta),
         });
+        let cx = reval.entry(cur.clone()).or_insert((bs, None, None));
 
         if be != 0 || delta != 0 {
-            match book.get(cur, &p.end)? {
-                Some(r) => {
-                    with_end += be as i128 * r.rate_scaled as i128;
-                    no_reval += delta as i128 * r.rate_scaled as i128;
-                    if cur.as_str() != "KZT" {
-                        used.push(report_rate("конец", cur, &r, &p.end));
-                    }
+            match book.value_in(be, cur, rc, &p.end)? {
+                Some(v) => {
+                    with_end += v as i128;
+                    no_reval += book.value_in(delta, cur, rc, &p.end)?.unwrap_or(0) as i128;
+                    cx.2 = book.cross(cur, rc, &p.end)?;
                 }
                 None => {
                     ok_with = false;
                     ok_no = false;
-                    warnings.push(format!("Нет курса {cur} на {}", p.end));
+                    warnings.push(format!("Нет курса для пересчёта {cur} в {rc} на {}", p.end));
+                }
+            }
+            if cur.as_str() != "KZT" {
+                if let Some(r) = book.get(cur, &p.end)? {
+                    used.push(report_rate("конец", cur, &r, &p.end));
                 }
             }
         }
         if bs != 0 {
-            match book.get(cur, &p.start)? {
-                Some(r) => {
-                    with_start += bs as i128 * r.rate_scaled as i128;
-                    if cur.as_str() != "KZT" {
-                        used.push(report_rate("начало", cur, &r, &p.start));
-                    }
+            match book.value_in(bs, cur, rc, &p.start)? {
+                Some(v) => {
+                    with_start += v as i128;
+                    cx.1 = book.cross(cur, rc, &p.start)?;
                 }
                 None => {
                     ok_with = false;
-                    warnings.push(format!("Нет курса {cur} на {}", p.start));
+                    warnings.push(format!("Нет курса для пересчёта {cur} в {rc} на {}", p.start));
+                }
+            }
+            if cur.as_str() != "KZT" {
+                if let Some(r) = book.get(cur, &p.start)? {
+                    used.push(report_rate("начало", cur, &r, &p.start));
                 }
             }
         }
@@ -358,72 +426,285 @@ pub fn build(conn: &Connection, p: &Period) -> Result<Report> {
 
     let delta_with = with_end - with_start;
 
-    let mut st = conn.prepare(
-        "SELECT currency, date, type, sum(amount_minor), count(*) FROM operations
-         WHERE date > ?1 AND date <= ?2 GROUP BY currency, date, type",
-    )?;
-    let ops: Vec<(String, String, String, i64, usize)> = st
-        .query_map(params![p.start, p.end], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get::<_, i64>(4)? as usize))
-        })?
-        .collect::<std::result::Result<_, _>>()?;
-
-    let (mut inc_scaled, mut exp_scaled) = (0i128, 0i128);
-    let (mut ops_count, mut excluded) = (0usize, 0usize);
-    let mut by_cur: HashMap<String, (i64, i64)> = HashMap::new();
-    for (cur, date, kind, sum, cnt) in ops {
-        ops_count += cnt;
-        let e = by_cur.entry(cur.clone()).or_insert((0, 0));
-        if kind == "income" {
-            e.0 = e.0.checked_add(sum).ok_or_else(|| anyhow!("Переполнение суммы"))?;
-        } else {
-            e.1 = e.1.checked_add(sum).ok_or_else(|| anyhow!("Переполнение суммы"))?;
+    // Таблица переоценки: эффект = остаток на начало, пересчитанный по курсам конца и начала.
+    // Валюта самого отчёта не переоценивается; KZT попадает в таблицу, если отчёт не в тенге.
+    let mut reval_rows: Vec<RevalRow> = Vec::new();
+    for cur in &currencies {
+        if cur.as_str() == rc {
+            continue;
         }
-        match book.get(&cur, &date)? {
-            Some(rate) => {
-                let v = sum as i128 * rate.rate_scaled as i128;
-                if kind == "income" {
-                    inc_scaled += v;
-                } else {
-                    exp_scaled += v;
+        let Some((bs, rs, re)) = reval.get(cur) else { continue };
+        if *bs == 0 {
+            continue; // нет остатка на начало — переоценка нулевая
+        }
+        let pair = match (rs, re) {
+            (Some(a), Some(b)) => (*a, *b),
+            _ => {
+                reval_rows.push(RevalRow {
+                    currency: cur.clone(),
+                    bal_start: format_grouped(*bs),
+                    rate_start: None,
+                    rate_end: None,
+                    rate_delta: None,
+                    effect: None,
+                });
+                continue;
+            }
+        };
+        let (rs, re) = pair;
+        let e_start = book.value_in(*bs, cur, rc, &p.start)?;
+        let e_end = book.value_in(*bs, cur, rc, &p.end)?;
+        let effect = match (e_start, e_end) {
+            (Some(a), Some(b)) => Some(fmt_minor(b as i128 - a as i128)?),
+            _ => None,
+        };
+        reval_rows.push(RevalRow {
+            currency: cur.clone(),
+            bal_start: format_grouped(*bs),
+            rate_start: Some(fmt_rate(rs)),
+            rate_end: Some(fmt_rate(re)),
+            rate_delta: Some(fmt_signed(re - rs)),
+            effect,
+        });
+    }
+
+    // Движения: проводки операций + начисления вкладов (одним списком для всплывающего детализатора).
+    let mut flows: HashMap<String, FlowAcc> = HashMap::new();
+    let mut movements: Vec<Movement> = Vec::new();
+    let (mut ops_count, mut excluded) = (0usize, 0usize);
+
+    {
+        let mut st = conn.prepare(
+            "SELECT o.date, o.currency, o.type, o.amount_minor, c.name, o.comment, COALESCE(c.is_tax, 0)
+             FROM operations o LEFT JOIN categories c ON c.id = o.category_id
+             WHERE o.date > ?1 AND o.date <= ?2 ORDER BY o.date, o.id",
+        )?;
+        let ops = st
+            .query_map(params![p.start, p.end], |r| {
+                Ok((
+                    r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?, r.get::<_, Option<String>>(4)?, r.get::<_, Option<String>>(5)?,
+                    r.get::<_, i64>(6)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+
+        for (date, cur, kind, minor, cat, comment, is_tax) in ops {
+            if opts.no_taxes && is_tax != 0 {
+                continue;
+            }
+            if opts.no_reserves && RESERVES.contains(&cur.as_str()) {
+                continue;
+            }
+            ops_count += 1;
+            let e = flows.entry(cur.clone()).or_default();
+            match book.value_in(minor, &cur, rc, &date)? {
+                Some(v) => {
+                    if kind == "income" {
+                        e.income = e.income.checked_add(minor).ok_or_else(|| anyhow!("Переполнение суммы"))?;
+                        e.income_rc += v as i128;
+                    } else {
+                        e.expense = e.expense.checked_add(minor).ok_or_else(|| anyhow!("Переполнение суммы"))?;
+                        e.expense_rc += v as i128;
+                    }
+                }
+                None => {
+                    e.rc_ok = false;
+                    excluded += 1;
+                    // родную сумму всё равно показываем
+                    if kind == "income" {
+                        e.income = e.income.checked_add(minor).ok_or_else(|| anyhow!("Переполнение суммы"))?;
+                    } else {
+                        e.expense = e.expense.checked_add(minor).ok_or_else(|| anyhow!("Переполнение суммы"))?;
+                    }
                 }
             }
-            None => excluded += cnt,
+            movements.push(Movement {
+                date, kind, amount: format_grouped(minor), amount_minor: minor, label: cat, comment, currency: cur,
+            });
         }
     }
 
-    let deposits = calculate_deposit_accruals(conn, &p.end)?;
-    let ops_net = inc_scaled + deposits.real_income - exp_scaled;
+    // начисления по вкладам — тот же блок движений, отдельной категорией «депозит»
+    let (dep_rows, _) = deposit_interest_in_period(conn, &p.start, &p.end, rc)?;
+    let mut dep_total_rc: i128 = 0;
+    let mut dep_rc_ok = true;
+    for m in dep_rows {
+        if opts.no_reserves && RESERVES.contains(&m.currency.as_str()) {
+            continue;
+        }
+        let minor = m.amount_minor;
+        let e = flows.entry(m.currency.clone()).or_default();
+        e.deposit = e.deposit.checked_add(minor).ok_or_else(|| anyhow!("Переполнение суммы"))?;
+        match book.value_in(minor, &m.currency, rc, &m.date)? {
+            Some(v) => {
+                e.deposit_rc += v as i128;
+                dep_total_rc += v as i128;
+            }
+            None => {
+                e.rc_ok = false;
+                dep_rc_ok = false;
+                let name = m.label.clone().unwrap_or_default();
+                warnings.push(format!(
+                    "Нет курса для пересчёта {} в {rc} на {} — начисление «{name}» показано только в родной валюте",
+                    m.currency, m.date
+                ));
+            }
+        }
+        movements.push(m);
+    }
+    movements.sort_by(|a, b| a.date.cmp(&b.date));
 
-    let mut ops_by_currency: Vec<(String, (i64, i64))> = by_cur.into_iter().collect();
-    ops_by_currency.sort_by_key(|e| cur_pos(&e.0));
+    let mut inc_total = 0i128;
+    let mut exp_total = 0i128;
+    let mut dep_total = 0i128;
+    let mut all_inc = true;
+    let mut all_exp = true;
+    let mut all_dep = true;
+    let mut flow_rows: Vec<FlowRow> = Vec::new();
+    let mut keys: Vec<&String> = flows.keys().collect();
+    keys.sort_by_key(|c| cur_pos(c));
+    for cur in keys {
+        let e = &flows[cur];
+        inc_total += e.income_rc;
+        exp_total += e.expense_rc;
+        dep_total += e.deposit_rc;
+        if e.income != 0 && !e.rc_ok { all_inc = false }
+        if e.expense != 0 && !e.rc_ok { all_exp = false }
+        if e.deposit != 0 && !e.rc_ok { all_dep = false }
+        let net = if e.rc_ok { Some(fmt_minor(e.income_rc + e.deposit_rc - e.expense_rc)?) } else { None };
+        flow_rows.push(FlowRow {
+            currency: cur.clone(),
+            income: format_grouped(e.income),
+            expense: format_grouped(e.expense),
+            deposit: format_grouped(e.deposit),
+            income_rc: e.rc_ok.then(|| fmt_minor(e.income_rc).ok()).flatten(),
+            expense_rc: e.rc_ok.then(|| fmt_minor(e.expense_rc).ok()).flatten(),
+            deposit_rc: e.rc_ok.then(|| fmt_minor(e.deposit_rc).ok()).flatten(),
+            net_rc: net,
+        });
+    }
 
-    let virtual_monthly = deposits.virtual_accrual;
-    let unmarked_with = if ok_with { Some(scaled_str(delta_with - ops_net - virtual_monthly)?) } else { None };
-    let unmarked_no = if ok_no { Some(scaled_str(no_reval - ops_net - virtual_monthly)?) } else { None };
+    // изменения баланса объясняются только расходами/доходами; депозиты — отдельный контур
+    let ops_net_rc = inc_total - exp_total;
+    let unmarked_with = if ok_with { Some(fmt_minor(delta_with - ops_net_rc)?) } else { None };
+    let unmarked_no = if ok_no { Some(fmt_minor(no_reval - ops_net_rc)?) } else { None };
 
     Ok(Report {
         start_date: p.start.clone(),
         end_date: p.end.clone(),
         auto_start: p.auto,
+        report_currency: rc.to_string(),
         currencies: rows,
-        delta_with_reval: if ok_with { Some(scaled_str(delta_with)?) } else { None },
-        delta_no_reval: if ok_no { Some(scaled_str(no_reval)?) } else { None },
-        reval_effect: if ok_with && ok_no { Some(scaled_str(delta_with - no_reval)?) } else { None },
-        ops_income: scaled_str(inc_scaled)?,
-        ops_expense: scaled_str(exp_scaled)?,
-        deposit_real_income: scaled_str(deposits.real_income)?,
-        ops_net: scaled_str(ops_net)?,
+        delta_with_reval: if ok_with { Some(fmt_minor(delta_with)?) } else { None },
+        delta_no_reval: if ok_no { Some(fmt_minor(no_reval)?) } else { None },
+        reval_effect: if ok_with && ok_no { Some(fmt_minor(delta_with - no_reval)?) } else { None },
+        reval_rows,
+        flows: flow_rows,
+        income_total: if all_inc { Some(fmt_minor(inc_total)?) } else { None },
+        expense_total: if all_exp { Some(fmt_minor(exp_total)?) } else { None },
+        deposit_total: if all_dep && dep_rc_ok { Some(fmt_minor(dep_total)?) } else { None },
+        net_total: if all_inc && all_exp { Some(fmt_minor(ops_net_rc)?) } else { None },
+        movements,
         ops_count,
         ops_excluded: excluded,
-        ops_by_currency: ops_by_currency
-            .into_iter()
-            .map(|(currency, (i, e))| OpsCurrency { currency, income: format_grouped(i), expense: format_grouped(e) })
-            .collect(),
-        virtual_monthly: scaled_str(virtual_monthly)?,
         unmarked_with_reval: unmarked_with,
         unmarked_no_reval: unmarked_no,
         rates: used,
         warnings,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::migrate;
+    use crate::deposits::create_deposit;
+    use rusqlite::Connection;
+
+    fn conn() -> Connection {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        migrate(&c).unwrap();
+        c
+    }
+
+    fn opts(rc: &str, taxes: bool, reserves: bool) -> ReportOpts {
+        ReportOpts { rc: rc.into(), no_taxes: taxes, no_reserves: reserves }
+    }
+
+    #[test]
+    fn report_reval_flows_and_filters() {
+        let c = conn();
+        c.execute("INSERT INTO balance_lines(kind, name, currency) VALUES ('cash','Наличные','USD')", []).unwrap();
+        c.execute("INSERT INTO balance_lines(kind, name, currency) VALUES ('cash','Тенге','KZT')", []).unwrap();
+        c.execute("INSERT INTO balance_lines(kind, name, currency) VALUES ('cash','Налоговый','KZT')", []).unwrap();
+        c.execute("UPDATE balance_lines SET is_tax = 1 WHERE id = 3", []).unwrap();
+        c.execute("INSERT INTO balance_snapshots(line_id, date, amount_minor, is_draft) VALUES (1, '2026-01-10', 1000000, 0)", []).unwrap();
+        c.execute("INSERT INTO balance_snapshots(line_id, date, amount_minor, is_draft) VALUES (2, '2026-01-10', 500000, 0)", []).unwrap();
+        c.execute("INSERT INTO balance_snapshots(line_id, date, amount_minor, is_draft) VALUES (3, '2026-01-10', 400000, 0)", []).unwrap();
+        c.execute(
+            "INSERT INTO exchange_rates(resolved_for_date, currency, source_date, rate_scaled, quant, source, needs_recheck) VALUES
+             ('2026-01-10','USD','2026-01-10',480000000,1,'nbrk',0),
+             ('2026-02-10','USD','2026-02-10',480000000,1,'nbrk',0),
+             ('2026-02-15','USD','2026-02-15',490000000,1,'nbrk',0),
+             ('2026-03-01','USD','2026-03-01',500000000,1,'nbrk',0)",
+            [],
+        ).unwrap();
+        // вклад 365 000 KZT, 12% годовых, капитализация ежемесячно: 15.02 начислено ровно 3 720.00
+        create_deposit(&c, "Вклад", "KZT", 36_500_000, 1200, "2026-01-15", 3, 1, true).unwrap();
+        // операции: доход 100 USD (10.02), расход 500 KZT «Продукты», расход 1000 KZT «Налоги» (tax)
+        c.execute("INSERT INTO categories(name, type, is_interest, is_tax) VALUES ('Продукты','expense',0,0), ('Налоги','expense',0,1)", []).unwrap();
+        c.execute("INSERT INTO operations(date, type, currency, amount_minor, category_id, comment) VALUES ('2026-02-10','income','USD',10000,NULL,'')", []).unwrap();
+        c.execute("INSERT INTO operations(date, type, currency, amount_minor, category_id, comment) VALUES ('2026-02-20','expense','KZT',50000,1,'')", []).unwrap();
+        c.execute("INSERT INTO operations(date, type, currency, amount_minor, category_id, comment) VALUES ('2026-02-21','expense','KZT',100000,2,'')", []).unwrap();
+
+        let p = Period { start: "2026-01-10".into(), end: "2026-03-01".into(), auto: false, no_earlier: false };
+        let rep = build(&c, &p, &opts("KZT", false, false)).unwrap();
+        assert_eq!(rep.report_currency, "KZT");
+
+        // переоценка: остаток 10 000 USD, курс 480 → 500, эффект +200 000.00
+        assert_eq!(rep.reval_rows.len(), 1);
+        let r = &rep.reval_rows[0];
+        assert_eq!((r.currency.as_str(), r.rate_start.as_deref(), r.rate_end.as_deref(), r.rate_delta.as_deref()),
+            ("USD", Some("480.0000"), Some("500.0000"), Some("+20.0000")));
+        assert_eq!(r.effect.as_deref(), Some(format_grouped(20_000_000).as_str()));
+        assert_eq!(rep.reval_effect, r.effect);
+        // движение без пересчёта = расходы и доходы по курсу конца периода:
+        // доход 100 USD по курсу дня 480 = 48 000.00; расходы 500 + 1000 = 1500.00; нетто 46 500.00
+        assert_eq!(rep.income_total.as_deref(), Some(format_grouped(4_800_000).as_str()));
+        assert_eq!(rep.expense_total.as_deref(), Some(format_grouped(150_000).as_str()));
+        assert_eq!(rep.net_total.as_deref(), Some(format_grouped(4_650_000).as_str()));
+        // депозит: 3 720.00 KZT
+        assert_eq!(rep.deposit_total.as_deref(), Some(format_grouped(372_000).as_str()));
+        // движения: 3 операции + 1 начисление, по датам
+        assert_eq!(rep.movements.len(), 4);
+        assert_eq!(rep.movements.iter().map(|m| m.kind.as_str()).collect::<Vec<_>>(),
+            vec!["income", "deposit", "expense", "expense"]); // по датам: 10.02, 15.02, 20.02, 21.02
+        assert_eq!(rep.movements[1].label.as_deref(), Some("Вклад"));
+        // разность объяснена: delta_with(200000 + изменение старт→конец по KZT и USD-движениям) − net − ...
+        assert!(rep.unmarked_with_reval.is_some());
+
+        // налоги исключены: остался один расход 500.00, движений 3
+        let rep2 = build(&c, &p, &opts("KZT", true, false)).unwrap();
+        assert_eq!(rep2.expense_total.as_deref(), Some(format_grouped(50_000).as_str()));
+        assert_eq!(rep2.movements.len(), 3);
+        assert_eq!(rep2.ops_count, 2);
+
+        // резервы исключены: пропали USD-остаток, USD-доход; переоценки нет
+        let rep3 = build(&c, &p, &opts("KZT", false, true)).unwrap();
+        assert!(rep3.reval_rows.is_empty());
+        assert_eq!(rep3.income_total.as_deref(), Some(format_grouped(0).as_str()));
+        assert_eq!(rep3.ops_count, 2);
+        assert!(!rep3.currencies.iter().any(|x| x.currency == "USD"));
+
+        // отчёт в USD: KZT переоценивается (курс тенге к доллару упал → эффект отрицательный)
+        let rep4 = build(&c, &p, &opts("USD", false, false)).unwrap();
+        let kzt = rep4.reval_rows.iter().find(|x| x.currency == "KZT").unwrap();
+        let eff = kzt.effect.as_deref().unwrap();
+        assert!(eff.starts_with('-'), "KZT обесценился к USD: {eff}");
+        assert!(!rep4.reval_rows.iter().any(|x| x.currency == "USD"));
+        // доход 100 USD в валюте отчёта — без пересчёта
+        assert_eq!(rep4.income_total.as_deref(), Some(format_grouped(10_000).as_str()));
+    }
 }

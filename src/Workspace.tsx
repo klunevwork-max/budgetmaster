@@ -14,13 +14,14 @@ import ReportTab from "./ReportTab";
 import { DateText, DeleteButton, bar, cell, today } from "./ui";
 
 
-type Category = { id: number; name: string; type: string; is_interest: boolean };
+type Category = { id: number; name: string; type: string; is_interest: boolean; is_tax: boolean };
 
 function Categories() {
   const [rows, setRows] = useState<Category[]>([]);
   const [name, setName] = useState("");
   const [type, setType] = useState("expense");
   const [isInterest, setIsInterest] = useState(false);
+  const [isTax, setIsTax] = useState(false);
   const [msg, setMsg] = useState("");
 
   const load = useCallback(async () => {
@@ -44,10 +45,11 @@ function Categories() {
           <option value="income">Доход</option>
         </select>
         <label><input type="checkbox" checked={isInterest} onChange={(e) => setIsInterest(e.target.checked)} /> «проценты»</label>
-        <button onClick={() => act(async () => { await invoke("add_category", { name, catType: type, isInterest }); setName(""); })}>Добавить</button>
+        <label><input type="checkbox" checked={isTax} onChange={(e) => setIsTax(e.target.checked)} /> «налог»</label>
+        <button onClick={() => act(async () => { await invoke("add_category", { name, catType: type, isInterest, isTax }); setName(""); })}>Добавить</button>
       </div>
       <table style={{ borderCollapse: "collapse" }}>
-        <thead><tr><th style={cell}>Название</th><th style={cell}>Тип</th><th style={cell}>«Проценты»</th><th style={cell}></th></tr></thead>
+        <thead><tr><th style={cell}>Название</th><th style={cell}>Тип</th><th style={cell}>«Проценты»</th><th style={cell}>«Налог»</th><th style={cell}></th></tr></thead>
         <tbody>
           {rows.map((c) => (
             <tr key={c.id}>
@@ -57,7 +59,14 @@ function Categories() {
                 <input
                   type="checkbox"
                   checked={c.is_interest}
-                  onChange={(e) => act(() => invoke("update_category", { id: c.id, name: c.name, catType: c.type, isInterest: e.target.checked }))}
+                  onChange={(e) => act(() => invoke("update_category", { id: c.id, name: c.name, catType: c.type, isInterest: e.target.checked, isTax: c.is_tax }))}
+                />
+              </td>
+              <td style={cell}>
+                <input
+                  type="checkbox"
+                  checked={c.is_tax}
+                  onChange={(e) => act(() => invoke("update_category", { id: c.id, name: c.name, catType: c.type, isInterest: c.is_interest, isTax: e.target.checked }))}
                 />
               </td>
               <td style={cell}><DeleteButton onConfirm={() => act(() => invoke("delete_category", { id: c.id }))} /></td>
