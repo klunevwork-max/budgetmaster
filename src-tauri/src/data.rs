@@ -1,8 +1,10 @@
 use anyhow::{anyhow, bail, Result};
+use chrono::NaiveDate;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
 use crate::dates::validate_date;
+use crate::loans::add_months;
 use crate::money::{div_round_half_even, format_grouped, MAX_MINOR};
 use crate::rates::{self, SCALE};
 use std::collections::HashMap;
@@ -838,6 +840,35 @@ pub struct Operation {
     pub category_id: Option<i64>,
     pub category_name: Option<String>,
     pub comment: Option<String>,
+    /// проводка порождена расписанием (op_rules.id)
+    pub rule_id: Option<i64>,
+    /// интервал расписания-источника (для бейджа), None — разовая
+    pub recurrence: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct OpRule {
+    pub id: i64,
+    pub date: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub currency: String,
+    /// валюта пересчёта (None — проводки в currency)
+    pub to_currency: Option<String>,
+    /// ручной курс to за 1 from ×1e6 (None — системный курс на дату проводки)
+    pub rate_scaled: Option<i64>,
+    pub rate: Option<String>,
+    pub amount_minor: i64,
+    pub amount: String,
+    pub category_id: Option<i64>,
+    pub category_name: Option<String>,
+    pub comment: Option<String>,
+    pub recurrence: String,
+    pub recurrence_count: Option<i64>,
+    pub recurrence_end: Option<String>,
+    /// дата следующей проводки (NULL — расписание завершено)
+    pub next_due: Option<String>,
+    pub done_count: i64,
 }
 
 fn validate_op(
@@ -871,6 +902,45 @@ fn validate_op(
     Ok(comment)
 }
 
+pub const RECURRENCES: [&str; 4] = ["daily", "weekly", "monthly", "yearly"];
+
+/// Дата k-го повтора (0 — якорь). Считаем от якоря, а не цепочкой: clamp к концу
+/// месяца не должен «съедать» день следующих проводок.
+fn occurrence_date(anchor: NaiveDate, rec: &str, k: i64) -> NaiveDate {
+    match rec {
+        "daily" => anchor + chrono::Duration::days(k),
+        "weekly" => anchor + chrono::Duration::days(7 * k),
+        "monthly" => add_months(anchor, k),
+        _ => add_months(anchor, 12 * k), // yearly
+    }
+}
+
+/// Перевод суммы в другую валюту. rate_scaled — ручной курс (единиц «to» за 1 «from», ×1e6),
+/// иначе системный курс НБРК на дату (через lookup с откатом на предыдущий).
+fn convert_amount(
+    conn: &Connection,
+    amount: i64,
+    from: &str,
+    to: &str,
+    on_date: &str,
+    rate_scaled: Option<i64>,
+) -> Result<i64> {
+    if from == to {
+        return Ok(amount);
+    }
+    let (num, den) = match rate_scaled {
+        Some(rs) => (amount as i128 * rs as i128, SCALE as i128),
+        None => {
+            let rf = rates::lookup(conn, from, on_date)?.ok_or_else(|| anyhow!("Нет курса {from} на {on_date}"))?;
+            let rt = rates::lookup(conn, to, on_date)?.ok_or_else(|| anyhow!("Нет курса {to} на {on_date}"))?;
+            (amount as i128 * rf.rate_scaled as i128, rt.rate_scaled as i128)
+        }
+    };
+    i64::try_from(div_round_half_even(num, den)).map_err(|_| anyhow!("Слишком большая сумма после пересчёта"))
+}
+
+/// Разовая операция без пересчёта (удобно в тестах и внутренних вызовах).
+#[cfg(test)]
 pub fn add_operation(
     conn: &Connection,
     date: &str,
@@ -880,13 +950,250 @@ pub fn add_operation(
     category_id: Option<i64>,
     comment: Option<&str>,
 ) -> Result<i64> {
+    insert_op(conn, date, kind, currency, amount_minor, category_id, comment, None, None)
+}
+
+/// Разовая операция с возможным пересчётом в другую валюту (manual_rate — строка вида "4.5").
+#[allow(clippy::too_many_arguments)]
+pub fn add_operation_converted(
+    conn: &Connection,
+    date: &str,
+    kind: &str,
+    currency: &str,
+    amount_minor: i64,
+    category_id: Option<i64>,
+    comment: Option<&str>,
+    to_currency: Option<&str>,
+    manual_rate: Option<&str>,
+) -> Result<i64> {
+    let to = norm_to_currency(to_currency, currency)?;
+    let rate = parse_rate(manual_rate)?;
+    if rate.is_some() && to.is_none() { bail!("Курс указан — выберите валюту пересчёта") }
+    let real_currency = to.clone().unwrap_or_else(|| currency.to_string());
+    let real_amount = match to {
+        Some(t) => convert_amount(conn, amount_minor, currency, &t, date, rate)?,
+        None => amount_minor,
+    };
+    insert_op(conn, date, kind, &real_currency, real_amount, category_id, comment, None, None)
+}
+
+fn norm_to_currency(to: Option<&str>, from: &str) -> Result<Option<String>> {
+    let t = to.map(str::trim).filter(|t| !t.is_empty() && *t != from).map(|t| t.to_string());
+    if let Some(t) = &t {
+        if !CURRENCIES.contains(&t.as_str()) { bail!("Недопустимая валюта пересчёта") }
+    }
+    Ok(t)
+}
+
+fn parse_rate(s: Option<&str>) -> Result<Option<i64>> {
+    match s.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => {
+            let rs = rates::parse_decimal_scaled(s)?;
+            if rs <= 0 { bail!("Курс должен быть больше нуля") }
+            Ok(Some(rs))
+        }
+        None => Ok(None),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn insert_op(
+    conn: &Connection,
+    date: &str,
+    kind: &str,
+    currency: &str,
+    amount_minor: i64,
+    category_id: Option<i64>,
+    comment: Option<&str>,
+    rule_id: Option<i64>,
+    rec: Option<&str>,
+) -> Result<i64> {
     let comment = validate_op(conn, date, kind, currency, amount_minor, category_id, comment)?;
     conn.execute(
-        "INSERT INTO operations(date, type, currency, amount_minor, category_id, comment) VALUES (?1,?2,?3,?4,?5,?6)",
-        params![date, kind, currency, amount_minor, category_id, comment],
+        "INSERT INTO operations(date, type, currency, amount_minor, category_id, comment, recurrence, rule_id)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+        params![date, kind, currency, amount_minor, category_id, comment, rec, rule_id],
     )
     .map_err(|e| db_err(e, "Такая операция уже существует"))?;
     Ok(conn.last_insert_rowid())
+}
+
+/// Создание расписания. Проводки порождаются только за прошедшие даты (до today включительно),
+/// остальные появятся при следующих запусках через refresh_rules.
+#[allow(clippy::too_many_arguments)]
+pub fn create_rule(
+    conn: &Connection,
+    date: &str,
+    kind: &str,
+    currency: &str,
+    amount_minor: i64,
+    category_id: Option<i64>,
+    comment: Option<&str>,
+    rec: &str,
+    count: Option<i64>,
+    end: Option<&str>,
+    to_currency: Option<&str>,
+    manual_rate: Option<&str>,
+    today: &str,
+) -> Result<(i64, usize)> {
+    if !RECURRENCES.contains(&rec) { bail!("Интервал повтора: ежедневно, еженедельно, ежемесячно или ежегодно") }
+    validate_date(date)?;
+    let anchor = NaiveDate::parse_from_str(date, "%Y-%m-%d")?;
+    let end = match end {
+        Some(e) => {
+            validate_date(e)?;
+            let e = NaiveDate::parse_from_str(e, "%Y-%m-%d")?;
+            if e < anchor { bail!("Дата окончания раньше начала") }
+            Some(e)
+        }
+        None => None,
+    };
+    if let Some(c) = count {
+        if !(1..=600).contains(&c) { bail!("Число операций: от 1 до 600") }
+    }
+    let to = norm_to_currency(to_currency, currency)?;
+    let rate = parse_rate(manual_rate)?;
+    if rate.is_some() && to.is_none() { bail!("Курс указан — выберите валюту пересчёта") }
+    // курс на валидность сразу, даже если первая проводка ещё не пришла
+    let cur = to.clone().unwrap_or_else(|| currency.to_string());
+    if to.is_some() { convert_amount(conn, amount_minor, currency, &cur, date, rate)?; }
+    validate_op(conn, date, kind, &cur, amount_minor, category_id, comment)?;
+
+    conn.execute(
+        "INSERT INTO op_rules(date, type, currency, to_currency, rate_scaled, amount_minor, category_id, comment, recurrence, recurrence_count, recurrence_end, next_due, done_count)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?1,0)",
+        params![date, kind, currency, to, rate, amount_minor, category_id, comment, rec, count, end.map(|e| e.format("%Y-%m-%d").to_string())],
+    )?;
+    let id = conn.last_insert_rowid();
+    let made = advance_rule(conn, id, today)?;
+    Ok((id, made))
+}
+
+/// Порождает проводки расписания за все даты <= today. Возвращает число созданных.
+pub fn advance_rule(conn: &Connection, id: i64, today: &str) -> Result<usize> {
+    let r = conn.query_row(
+        "SELECT date, type, currency, to_currency, rate_scaled, amount_minor, category_id, comment,
+                recurrence, recurrence_count, recurrence_end, done_count
+         FROM op_rules WHERE id = ?1",
+        params![id],
+        |row| Ok((
+            row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?,
+            row.get::<_, Option<String>>(3)?, row.get::<_, Option<i64>>(4)?, row.get::<_, i64>(5)?,
+            row.get::<_, Option<i64>>(6)?, row.get::<_, Option<String>>(7)?, row.get::<_, String>(8)?,
+            row.get::<_, Option<i64>>(9)?, row.get::<_, Option<String>>(10)?, row.get::<_, i64>(11)?,
+        )),
+    ).optional()?.ok_or_else(|| anyhow!("Расписание не найдено"))?;
+    let (date_s, kind, currency, to, rate, amount, category, comment, rec, count, end_s, mut k) = r;
+    let anchor = NaiveDate::parse_from_str(&date_s, "%Y-%m-%d")?;
+    let end = match &end_s { Some(e) => Some(NaiveDate::parse_from_str(e, "%Y-%m-%d")?), None => None };
+    let upto = NaiveDate::parse_from_str(today, "%Y-%m-%d")?;
+    let to_cur = to.clone().unwrap_or_else(|| currency.clone());
+    let mut made = 0usize;
+
+    loop {
+        if let Some(c) = count { if k >= c { break } }
+        if k >= 2400 { break } // страховка для бесконечных правил с давним якорем
+        let d = occurrence_date(anchor, &rec, k);
+        if d > upto { break }
+        if let Some(e) = end { if d > e { break } }
+        let real = convert_amount(conn, amount, &currency, &to_cur, &d.format("%Y-%m-%d").to_string(), rate)?;
+        insert_op(conn, &d.format("%Y-%m-%d").to_string(), &kind, &to_cur, real, category, comment.as_deref(), Some(id), Some(&rec))?;
+        k += 1;
+        made += 1;
+    }
+
+    // следующая дата: первая, до которой ещё надо дорасти; NULL — всё сделано
+    let next: Option<String> = if count.map_or(false, |c| k >= c) {
+        None
+    } else {
+        let d = occurrence_date(anchor, &rec, k);
+        match end { Some(e) if d > e => None, _ => Some(d.format("%Y-%m-%d").to_string()) }
+    };
+    conn.execute("UPDATE op_rules SET done_count = ?1, next_due = ?2 WHERE id = ?3", params![k, next, id])?;
+    Ok(made)
+}
+
+/// Даты будущих проводок правил, которым нужен системный курс (до today включительно).
+/// Нужны перед стартом, чтобы ensure_rates успел скачать курсы за эти даты.
+pub fn pending_rule_dates(conn: &Connection, today: &str) -> Result<Vec<String>> {
+    let upto = NaiveDate::parse_from_str(today, "%Y-%m-%d")?;
+    let mut st = conn.prepare(
+        "SELECT date, recurrence, recurrence_count, recurrence_end, done_count
+         FROM op_rules WHERE next_due IS NOT NULL AND next_due <= ?1 AND to_currency IS NOT NULL AND rate_scaled IS NULL",
+    )?;
+    let rules = st.query_map(params![today], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<i64>>(2)?,
+            r.get::<_, Option<String>>(3)?, r.get::<_, i64>(4)?))
+    })?;
+    let mut out = Vec::new();
+    for row in rules {
+        let (date_s, rec, count, end, mut k) = row?;
+        let anchor = NaiveDate::parse_from_str(&date_s, "%Y-%m-%d")?;
+        let end = match &end { Some(e) => Some(NaiveDate::parse_from_str(e, "%Y-%m-%d")?), None => None };
+        while k < 2400 && count.map_or(true, |c| k < c) {
+            let d = occurrence_date(anchor, &rec, k);
+            if d > upto { break }
+            if let Some(e) = end { if d > e { break } }
+            out.push(d.format("%Y-%m-%d").to_string());
+            k += 1;
+        }
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
+
+/// Дозаполнить все расписания до даты (вызывается при старте приложения).
+pub fn refresh_rules(conn: &Connection, today: &str) -> Result<usize> {
+    let ids: Vec<i64> = conn
+        .prepare("SELECT id FROM op_rules WHERE next_due IS NOT NULL AND next_due <= ?1 ORDER BY id")?
+        .query_map(params![today], |r| r.get(0))?
+        .collect::<std::result::Result<_, _>>()?;
+    let mut made = 0;
+    for id in ids {
+        made += advance_rule(conn, id, today)?;
+    }
+    Ok(made)
+}
+
+pub fn list_rules(conn: &Connection) -> Result<Vec<OpRule>> {
+    let mut st = conn.prepare(
+        "SELECT r.id, r.date, r.type, r.currency, r.to_currency, r.rate_scaled, r.amount_minor, r.category_id, c.name, r.comment,
+                r.recurrence, r.recurrence_count, r.recurrence_end, r.next_due, r.done_count
+         FROM op_rules r LEFT JOIN categories c ON c.id = r.category_id ORDER BY r.id",
+    )?;
+    let rows = st.query_map([], |row| {
+        let amount: i64 = row.get(6)?;
+        let rate_scaled: Option<i64> = row.get(5)?;
+        Ok(OpRule {
+            id: row.get(0)?,
+            date: row.get(1)?,
+            kind: row.get(2)?,
+            currency: row.get(3)?,
+            to_currency: row.get(4)?,
+            rate: rate_scaled.map(|rs| format!("{}.{:04}", rs / SCALE, (rs % SCALE) / 100)),
+            rate_scaled,
+            amount_minor: amount,
+            amount: format_grouped(amount),
+            category_id: row.get(7)?,
+            category_name: row.get(8)?,
+            comment: row.get(9)?,
+            recurrence: row.get(10)?,
+            recurrence_count: row.get(11)?,
+            recurrence_end: row.get(12)?,
+            next_due: row.get(13)?,
+            done_count: row.get(14)?,
+        })
+    })?;
+    Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+}
+
+/// Удалить расписание; с ним — все порождённые им проводки.
+pub fn remove_rule(conn: &Connection, id: i64) -> Result<()> {
+    let n = conn.execute("DELETE FROM op_rules WHERE id = ?1", params![id])?;
+    if n == 0 { bail!("Расписание не найдено") }
+    conn.execute("DELETE FROM operations WHERE rule_id = ?1", params![id])?;
+    Ok(())
 }
 
 pub fn update_operation(
@@ -927,13 +1234,13 @@ pub fn list_operations(
     if let Some(d) = to { validate_date(d)? }
     if let Some(k) = kind { check_kind(k)? }
     let mut st = conn.prepare(
-        "SELECT o.id, o.date, o.type, o.currency, o.amount_minor, o.category_id, c.name, o.comment
+        "SELECT o.id, o.date, o.type, o.currency, o.amount_minor, o.category_id, c.name, o.comment, o.rule_id, o.recurrence
          FROM operations o LEFT JOIN categories c ON c.id = o.category_id
          WHERE (?1 IS NULL OR o.date >= ?1)
            AND (?2 IS NULL OR o.date <= ?2)
            AND (?3 IS NULL OR o.type = ?3)
            AND (?4 IS NULL OR o.category_id = ?4)
-         ORDER BY o.date DESC, o.id DESC",
+         ORDER BY o.date ASC, o.id ASC",
     )?;
     let rows = st.query_map(params![from, to, kind, category_id], |r| {
         let m: i64 = r.get(4)?;
@@ -947,6 +1254,8 @@ pub fn list_operations(
             category_id: r.get(5)?,
             category_name: r.get(6)?,
             comment: r.get(7)?,
+            rule_id: r.get(8)?,
+            recurrence: r.get(9)?,
         })
     })?;
     Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
@@ -1202,6 +1511,98 @@ mod tests {
 
         delete_operation(&c, op2).unwrap();
         delete_category(&c, sal).unwrap(); // теперь можно
+    }
+
+    #[test]
+    fn rules_generate_only_past_and_catch_up() {
+        let c = conn();
+        let sal = add_category(&c, "Зарплата", "income", false).unwrap();
+
+        // ежемесячно, 30 повторов, якорь 2025-01-31; «сегодня» — начало апреля 2025:
+        // создаются только прошедшие даты (январь/февраль/март), апрель — ещё нет
+        let (id, made) = create_rule(&c, "2025-01-31", "income", "KZT", 300_00, Some(sal), Some("зп"), "monthly", Some(30), None, None, None, "2025-04-05").unwrap();
+        assert_eq!(made, 3);
+        let ops = list_operations(&c, None, None, None, Some(sal)).unwrap();
+        assert_eq!(ops.len(), 3);
+        assert_eq!(ops[0].date, "2025-01-31"); // хронологический порядок
+        assert_eq!(ops[1].date, "2025-02-28"); // clamp к концу месяца, якорь не съезжает
+        assert_eq!(ops[2].date, "2025-03-31");
+        assert!(ops.iter().all(|o| o.rule_id == Some(id) && o.recurrence.as_deref() == Some("monthly")));
+
+        let rule = list_rules(&c).unwrap().into_iter().find(|r| r.id == id).unwrap();
+        assert_eq!(rule.next_due.as_deref(), Some("2025-04-30")); // add_months(31.01, 3) = 30.04 (в апреле 30 дней)
+        assert_eq!(rule.done_count, 3);
+
+        // старт через месяц: досоздана одна прошедшая проводка
+        let made = refresh_rules(&c, "2025-05-01").unwrap();
+        assert_eq!(made, 1); // только 30.04
+        let rule = list_rules(&c).unwrap().into_iter().find(|r| r.id == id).unwrap();
+        assert_eq!(rule.done_count, 4);
+        assert_eq!(rule.next_due.as_deref(), Some("2025-05-31"));
+
+        // удалить расписание — проводки правила исчезают, чужие остаются
+        add_operation(&c, "2025-03-01", "income", "KZT", 100, Some(sal), None).unwrap();
+        remove_rule(&c, id).unwrap();
+        let left = list_operations(&c, None, None, None, Some(sal)).unwrap();
+        assert!(left.iter().all(|o| o.rule_id.is_none()));
+        assert_eq!(left.len(), 1);
+        assert!(remove_rule(&c, id).is_err());
+    }
+
+    #[test]
+    fn rule_validation_and_lifecycle() {
+        let c = conn();
+        // бесконечное правило до даты окончания: недельное, якорь 2026-05-01, окончание 2026-06-05,
+        // «сегодня» 2026-12-01 → все 6 дат созданы, правило завершено
+        let (_id, made) = create_rule(&c, "2026-05-01", "expense", "KZT", 50_00, None, None, "weekly", None, Some("2026-06-05"), None, None, "2026-12-01").unwrap();
+        assert_eq!(made, 6);
+        let rule = list_rules(&c).unwrap().remove(0);
+        assert_eq!(rule.next_due, None);
+        assert_eq!(refresh_rules(&c, "2027-01-01").unwrap(), 0);
+
+        // валидация
+        assert!(create_rule(&c, "2026-01-01", "income", "KZT", 1, None, None, "hourly", None, None, None, None, "2026-01-01").is_err());
+        assert!(create_rule(&c, "2026-01-01", "income", "KZT", 1, None, None, "daily", Some(0), None, None, None, "2026-01-01").is_err());
+        assert!(create_rule(&c, "2026-01-01", "income", "KZT", 1, None, None, "daily", Some(700), None, None, None, "2026-01-01").is_err());
+        assert!(create_rule(&c, "2026-01-01", "income", "KZT", 1, None, None, "daily", None, Some("2025-12-31"), None, None, "2026-01-01").is_err());
+        // будущая дата: правило создано, но проводок пока нет
+        let (id2, made2) = create_rule(&c, "2027-01-15", "income", "KZT", 100, None, None, "monthly", None, None, None, None, "2026-01-01").unwrap();
+        assert_eq!(made2, 0);
+        assert_eq!(list_rules(&c).unwrap().into_iter().find(|r| r.id == id2).unwrap().next_due.as_deref(), Some("2027-01-15"));
+    }
+
+    #[test]
+    fn currency_conversion_single_and_rule() {
+        let c = conn();
+        // система-курс: USD→KZT по курсу 480.55 на дату
+        c.execute(
+            "INSERT INTO exchange_rates(resolved_for_date, currency, source_date, rate_scaled, quant, source, needs_recheck) VALUES ('2026-02-01','USD','2026-02-01',480550000,1,'nbrk',0)",
+            [],
+        ).unwrap();
+        let id = add_operation_converted(&c, "2026-02-01", "expense", "USD", 10_000, None, Some("usd"), Some("KZT"), None).unwrap();
+        let ops = list_operations(&c, None, None, None, None).unwrap();
+        let o = ops.iter().find(|x| x.id == id).unwrap();
+        assert_eq!(o.currency, "KZT");
+        // 100 USD * 480.55 = 48 055.00 = 4_805_500 минор
+        assert_eq!(o.amount_minor, 4_805_500);
+
+        // ручной курс EUR→USD = 1.1
+        let id2 = add_operation_converted(&c, "2026-03-01", "income", "EUR", 50_000, None, None, Some("USD"), Some("1.1")).unwrap();
+        let o2 = list_operations(&c, None, None, None, None).unwrap().into_iter().find(|x| x.id == id2).unwrap();
+        assert_eq!(o2.currency, "USD");
+        assert_eq!(o2.amount_minor, 55_000);
+
+        // валюта без курса на дату — ошибка; при отсутствии точной даты — откат на ближайший прошлый
+        assert!(add_operation_converted(&c, "2026-05-01", "expense", "EUR", 100, None, None, Some("KZT"), None).is_err());
+        assert!(add_operation_converted(&c, "2026-02-10", "expense", "USD", 10_000, None, None, Some("KZT"), None).is_ok()); // возьмёт курс 01.02
+
+        // правило с ручным курсом: каждая проводка конвертируется им же
+        let (rid, made) = create_rule(&c, "2025-11-01", "expense", "EUR", 10_000, None, None, "monthly", Some(2), None, Some("KZT"), Some("500"), "2026-01-01").unwrap();
+        assert_eq!(made, 2);
+        let ops: Vec<_> = list_operations(&c, None, None, None, None).unwrap().into_iter().filter(|o| o.rule_id == Some(rid)).collect();
+        assert_eq!(ops.len(), 2);
+        assert!(ops.iter().all(|o| o.currency == "KZT" && o.amount_minor == 5_000_000)); // 100 EUR * 500 = 50 000.00
+        assert_eq!(list_rules(&c).unwrap().into_iter().find(|r| r.id == rid).unwrap().rate.as_deref(), Some("500.0000"));
     }
 }
 

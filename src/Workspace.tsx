@@ -1,6 +1,7 @@
 import { CashFlowTab } from "./CashFlowTab";
 import { LoansTab } from "./LoansTab";
 import { DepositsTab } from "./DepositsTab";
+import { OperationsTab } from "./OperationsTab";
 import { AccountsNewTab } from "./AccountsNewTab";
 import ReportNewTab from "./ReportNewTab";
 import { SnapshotsMatrixTab } from "./SnapshotsMatrix";
@@ -9,15 +10,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { CurrentTab, LinesTab, Snapshots } from "./Balances";
 import { BalancesNewTab } from "./BalancesNew";
 import ReportTab from "./ReportTab";
-import { Amt, AmountInput, DeleteButton, bar, cell, cellR, formatInput, today, whole } from "./ui";
+import { DeleteButton, bar, cell, cellR, today } from "./ui";
 
-const CURRENCIES = ["KZT", "USD", "EUR", "RUB"];
 
 type Category = { id: number; name: string; type: string; is_interest: boolean };
-type Operation = {
-  id: number; date: string; type: string; currency: string; amount: string;
-  category_id: number | null; category_name: string | null; comment: string | null;
-};
 
 function Categories() {
   const [rows, setRows] = useState<Category[]>([]);
@@ -64,123 +60,6 @@ function Categories() {
                 />
               </td>
               <td style={cell}><DeleteButton onConfirm={() => act(() => invoke("delete_category", { id: c.id }))} /></td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-function Operations({ hide }: { hide: boolean }) {
-  const [rows, setRows] = useState<Operation[]>([]);
-  const [cats, setCats] = useState<Category[]>([]);
-  const [fFrom, setFFrom] = useState("");
-  const [fTo, setFTo] = useState("");
-  const [fType, setFType] = useState("");
-  const [fCat, setFCat] = useState("");
-  const [date, setDate] = useState(today());
-  const [opType, setOpType] = useState("expense");
-  const [currency, setCurrency] = useState("KZT");
-  const [amount, setAmount] = useState("");
-  const [catId, setCatId] = useState("");
-  const [comment, setComment] = useState("");
-  const [editId, setEditId] = useState<number | null>(null);
-  const [msg, setMsg] = useState("");
-
-  const load = useCallback(async () => {
-    setRows(await invoke<Operation[]>("list_operations", {
-      dateFrom: fFrom, dateTo: fTo, opType: fType, categoryId: fCat ? Number(fCat) : null,
-    }));
-  }, [fFrom, fTo, fType, fCat]);
-  useEffect(() => { load().catch((e) => setMsg(String(e))); }, [load]);
-  useEffect(() => {
-    invoke<Category[]>("list_categories").then(setCats).catch((e) => setMsg(String(e)));
-  }, []);
-
-  async function save() {
-    setMsg("");
-    const args = { date, opType, currency, amount, categoryId: catId ? Number(catId) : null, comment };
-    try {
-      if (editId === null) await invoke("add_operation", args);
-      else await invoke("update_operation", { id: editId, ...args });
-      setEditId(null);
-      setAmount("");
-      setComment("");
-      await load();
-    } catch (e) { setMsg(String(e)); }
-  }
-
-  async function remove(id: number) {
-    setMsg("");
-    try { await invoke("delete_operation", { id }); await load(); }
-    catch (e) { setMsg(String(e)); }
-  }
-
-  return (
-    <div>
-      <h3>Операции</h3>
-      <p><small>Операции на баланс не влияют — они нужны для анализа движения баланса в отчёте. Расходы показаны красным.</small></p>
-      {msg && <p style={{ color: "#b00" }}>{msg}</p>}
-      <div style={bar}>
-        <input type="date" value={date} onChange={(e) => { setDate(e.target.value); e.target.blur(); }} />
-        <select value={opType} onChange={(e) => { setOpType(e.target.value); setCatId(""); }}>
-          <option value="expense">Расход</option>
-          <option value="income">Доход</option>
-        </select>
-        <select value={currency} onChange={(e) => setCurrency(e.target.value)}>
-          {CURRENCIES.map((c) => <option key={c}>{c}</option>)}
-        </select>
-        <AmountInput value={amount} onChange={setAmount} />
-        <select value={catId} onChange={(e) => setCatId(e.target.value)}>
-          <option value="">— без категории —</option>
-          {cats.filter((c) => c.type === opType).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-        </select>
-        <input placeholder="Комментарий" value={comment} onChange={(e) => setComment(e.target.value)} />
-        <button onClick={save}>{editId === null ? "Добавить" : "Сохранить"}</button>
-        {editId !== null && <button onClick={() => { setEditId(null); setAmount(""); setComment(""); }}>Отмена</button>}
-      </div>
-      <div style={bar}>
-        <b>Фильтры:</b>
-        <input type="date" value={fFrom} onChange={(e) => { setFFrom(e.target.value); e.target.blur(); }} />
-        <input type="date" value={fTo} onChange={(e) => { setFTo(e.target.value); e.target.blur(); }} />
-        <select value={fType} onChange={(e) => setFType(e.target.value)}>
-          <option value="">все типы</option>
-          <option value="expense">Расходы</option>
-          <option value="income">Доходы</option>
-        </select>
-        <select value={fCat} onChange={(e) => setFCat(e.target.value)}>
-          <option value="">все категории</option>
-          {cats.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-        </select>
-      </div>
-      <table style={{ borderCollapse: "collapse" }}>
-        <thead>
-          <tr>
-            <th style={cell}>Дата</th><th style={cellR}>Сумма</th><th style={cell}>Валюта</th>
-            <th style={cell}>Категория</th><th style={cell}>Комментарий</th><th style={cell}></th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((o) => (
-            <tr key={o.id}>
-              <td style={cell}>{o.date}</td>
-              <td style={cellR}>
-                <span style={{ color: !hide && o.type === "expense" ? "#c00" : undefined }}>{o.type === "income" ? "+" : "−"}</span>
-                <Amt a={o.amount} hide={hide} neg={o.type === "expense"} />
-              </td>
-              <td style={cell}>{o.currency}</td>
-              <td style={cell}>{o.category_name ?? "—"}</td>
-              <td style={cell}>{o.comment ?? ""}</td>
-              <td style={cell}>
-                <button
-                  onClick={() => {
-                    setEditId(o.id); setDate(o.date); setOpType(o.type); setCurrency(o.currency);
-                    setAmount(formatInput(whole(o.amount))); setCatId(o.category_id ? String(o.category_id) : ""); setComment(o.comment ?? "");
-                  }}
-                >Изменить</button>{" "}
-                <DeleteButton onConfirm={() => remove(o.id)} />
-              </td>
             </tr>
           ))}
         </tbody>
@@ -353,6 +232,11 @@ export default function Main({
     }
   }, [activeTabs, tab]);
 
+  // При старте дозаполняем проводки по расписаниям, у которых прошла дата.
+  useEffect(() => {
+    invoke<number>("generate_due_operations").catch(() => { /* не критично */ });
+  }, []);
+
   function saveConfig(newOrder: Tab[], newVis: Record<Tab, boolean>) {
     setTabOrder(newOrder);
     setVisibleTabs(newVis);
@@ -445,7 +329,7 @@ export default function Main({
       {tab === "snap" && <Snapshots hide={hide} />}
       {tab === "lines" && <LinesTab />}
       {tab === "accounts_new" && <AccountsNewTab />}
-      {tab === "ops" && <Operations hide={hide} />}
+      {tab === "ops" && <OperationsTab hide={hide} />}
       {tab === "cats" && <Categories />}
       {tab === "rates" && <RatesTab />}
       {tab === "matrix_input" && <SnapshotsMatrixTab hide={hide} />}

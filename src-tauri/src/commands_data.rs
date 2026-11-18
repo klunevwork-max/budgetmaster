@@ -2,7 +2,7 @@ use crate::rates;
 use rusqlite::Connection;
 use tauri::State;
 
-use crate::{data, money, AppState};
+use crate::{data, money, AppState, Session};
 
 fn with_conn<T>(
     state: &State<'_, AppState>,
@@ -206,9 +206,14 @@ pub async fn add_operation(
     amount: String,
     category_id: Option<i64>,
     comment: Option<String>,
+    to_currency: Option<String>,
+    rate: Option<String>,
 ) -> Result<i64, String> {
     with_conn(&state, |c| {
-        data::add_operation(c, &date, &op_type, &currency, money::parse_amount(&amount)?, category_id, comment.as_deref())
+        data::add_operation_converted(
+            c, &date, &op_type, &currency, money::parse_amount(&amount)?, category_id, comment.as_deref(),
+            to_currency.as_deref(), rate.as_deref(),
+        )
     })
 }
 
@@ -231,6 +236,58 @@ pub async fn update_operation(
 #[tauri::command]
 pub async fn delete_operation(state: State<'_, AppState>, id: i64) -> Result<(), String> {
     with_conn(&state, |c| data::delete_operation(c, id))
+}
+
+/// Создать расписание регулярных операций; возвращает id правила и число уже созданных проводок.
+#[tauri::command]
+pub async fn add_rule(
+    state: State<'_, AppState>,
+    date: String,
+    op_type: String,
+    currency: String,
+    amount: String,
+    category_id: Option<i64>,
+    comment: Option<String>,
+    recurrence: String,
+    recurrence_count: Option<i64>,
+    recurrence_end: Option<String>,
+    to_currency: Option<String>,
+    rate: Option<String>,
+) -> Result<(i64, usize), String> {
+    let today = crate::rates::today();
+    with_conn(&state, |c| {
+        data::create_rule(c, &date, &op_type, &currency, money::parse_amount(&amount)?, category_id, comment.as_deref(),
+            &recurrence, recurrence_count, recurrence_end.as_deref(), to_currency.as_deref(), rate.as_deref(), &today)
+    })
+}
+
+#[tauri::command]
+pub async fn list_rules(state: State<'_, AppState>) -> Result<Vec<data::OpRule>, String> {
+    with_conn(&state, |c| data::list_rules(c))
+}
+
+#[tauri::command]
+pub async fn delete_rule(state: State<'_, AppState>, id: i64) -> Result<(), String> {
+    with_conn(&state, |c| data::remove_rule(c, id))
+}
+
+/// При старте приложения: дозаполнить проводки по всем расписаниям, у которых прошла дата.
+#[tauri::command]
+pub async fn generate_due_operations(state: State<'_, AppState>) -> Result<usize, String> {
+    let today = crate::rates::today();
+    // курс нужен на даты проводок — дозагрузим его до генерации (best effort)
+    let dates = {
+        let g = state.session.lock().unwrap();
+        let s: &Session = match g.as_ref() {
+            Some(s) => s,
+            None => return Err("Не выполнен вход".into()),
+        };
+        data::pending_rule_dates(&s.conn, &today).unwrap_or_default()
+    };
+    if !dates.is_empty() {
+        let _ = crate::commands_rates::ensure_rates(&state, dates).await;
+    }
+    with_conn(&state, |c| data::refresh_rules(c, &today))
 }
 
 // ---- перенос остатков (черновики)

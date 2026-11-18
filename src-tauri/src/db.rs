@@ -4,7 +4,7 @@ use std::path::Path;
 
 use crate::kdf::key_pragma;
 
-pub const LATEST_VERSION: i64 = 8;
+pub const LATEST_VERSION: i64 = 10;
 
 pub fn open_with_key(path: &Path, key: &[u8; 32], salt: &[u8; 16]) -> Result<Connection> {
     let conn = Connection::open(path)?;
@@ -51,7 +51,53 @@ pub fn migrate(conn: &Connection) -> Result<()> {
         if let Err(e) = conn.execute_batch(&sql) { let _ = conn.execute_batch("ROLLBACK;"); return Err(e.into()); }
     }
     if v < 8 {
-        let sql = format!("BEGIN;\n{SCHEMA_V8}\nPRAGMA user_version = {LATEST_VERSION};\nCOMMIT;");
+        let sql = format!("BEGIN;\n{SCHEMA_V8}\nPRAGMA user_version = 8;\nCOMMIT;");
+        if let Err(e) = conn.execute_batch(&sql) { let _ = conn.execute_batch("ROLLBACK;"); return Err(e.into()); }
+    }
+    if v < 9 {
+        // ADD COLUMN без IF NOT EXISTS: повтор после прерванной миграции даёт duplicate column — игнорируем
+        for ddl in [
+            "ALTER TABLE operations ADD COLUMN recurrence TEXT",
+            "ALTER TABLE operations ADD COLUMN recurrence_count INTEGER",
+            "ALTER TABLE operations ADD COLUMN recurrence_end TEXT",
+            "ALTER TABLE operations ADD COLUMN series_id INTEGER",
+        ] {
+            let _ = conn.execute(ddl, []);
+        }
+        let sql = format!(
+            "BEGIN;\nCREATE INDEX IF NOT EXISTS idx_op_series ON operations(series_id);\nPRAGMA user_version = {LATEST_VERSION};\nCOMMIT;"
+        );
+        if let Err(e) = conn.execute_batch(&sql) { let _ = conn.execute_batch("ROLLBACK;"); return Err(e.into()); }
+    }
+    if v < 10 {
+        // Расписания: регулярные операции порождают проводки только за прошедшие даты
+        // и дозаполняются при старте. operations.rule_id — к какому правилу принадлежит проводка.
+        for ddl in [
+            "DROP TABLE IF EXISTS op_rules", // v10 ещё не релизована: пересоздаём с nullable next_due
+            "CREATE TABLE IF NOT EXISTS op_rules (
+                id               INTEGER PRIMARY KEY AUTOINCREMENT,
+                date             TEXT NOT NULL CHECK (date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+                type             TEXT NOT NULL CHECK (type IN ('income','expense')),
+                currency         TEXT NOT NULL CHECK (currency IN ('KZT','USD','EUR','RUB')),
+                to_currency      TEXT CHECK (to_currency IS NULL OR to_currency IN ('KZT','USD','EUR','RUB')),
+                rate_scaled      INTEGER CHECK (rate_scaled IS NULL OR rate_scaled > 0),
+                amount_minor     INTEGER NOT NULL CHECK (amount_minor > 0),
+                category_id      INTEGER REFERENCES categories(id) ON DELETE SET NULL,
+                comment          TEXT,
+                recurrence       TEXT NOT NULL CHECK (recurrence IN ('daily','weekly','monthly','yearly')),
+                recurrence_count INTEGER CHECK (recurrence_count IS NULL OR recurrence_count BETWEEN 1 AND 600),
+                recurrence_end   TEXT CHECK (recurrence_end IS NULL OR recurrence_end GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+                next_due         TEXT,
+                done_count       INTEGER NOT NULL DEFAULT 0,
+                created_at       TEXT NOT NULL DEFAULT (datetime('now'))
+            )",
+            "ALTER TABLE operations ADD COLUMN rule_id INTEGER",
+            "CREATE INDEX IF NOT EXISTS idx_op_rule ON operations(rule_id)",
+            "CREATE INDEX IF NOT EXISTS idx_rule_due ON op_rules(next_due)",
+        ] {
+            let _ = conn.execute(ddl, []); // повтор после прерванной миграции — уже создано, игнорируем
+        }
+        let sql = format!("BEGIN;\nPRAGMA user_version = {LATEST_VERSION};\nCOMMIT;");
         if let Err(e) = conn.execute_batch(&sql) { let _ = conn.execute_batch("ROLLBACK;"); return Err(e.into()); }
     }
     Ok(())
@@ -282,11 +328,26 @@ mod tests {
     #[test]
     fn migrate_v8_creates_deposit_tables() {
         let c = Connection::open_in_memory().unwrap();
-        c.execute_batch("PRAGMA user_version = 7;").unwrap();
-        migrate(&c).unwrap();
+        migrate(&c).unwrap(); // свежая база проходит все версии, в т.ч. v8
         let n: i64 = c.query_row("SELECT count(*) FROM sqlite_master WHERE name IN ('deposits','deposit_topups','idx_topup_deposit')", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 3);
         migrate(&c).unwrap(); // идемпотентно
+        let v: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, LATEST_VERSION);
+    }
+
+    #[test]
+    fn migrate_v9_adds_recurrence_columns() {
+        let c = Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap(); // v1..v9
+        // откатим флаг версии на 8: блоки v9 должны заново добавиться поверх существующих колонок без ошибок
+        c.execute_batch("PRAGMA user_version = 8;").unwrap();
+        migrate(&c).unwrap();
+        let cols = columns_of(&c, "operations").unwrap();
+        for want in ["recurrence", "recurrence_count", "recurrence_end", "series_id"] {
+            assert!(cols.iter().any(|x| x == want), "{want}: {cols:?}");
+        }
+        migrate(&c).unwrap();
         let v: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!(v, LATEST_VERSION);
     }
@@ -297,15 +358,14 @@ mod tests {
         // данные сохраняются в loans_pre_v7; то же чинит и уже «мигрированную» базу (v=7)
         for v in [6i64, 7] {
             let c = Connection::open_in_memory().unwrap();
+            migrate(&c).unwrap(); // полная база: есть operations и пр.
             c.execute_batch(
-                "CREATE TABLE loans (id INTEGER PRIMARY KEY, principal_scaled INTEGER, rate_bps INTEGER, loan_type TEXT);
-                 CREATE TABLE loan_payments (id INTEGER PRIMARY KEY, loan_id INTEGER, paid INTEGER);
-                 PRAGMA user_version = 6;",
+                "DROP TABLE loan_payments; DROP TABLE loans;
+                 CREATE TABLE loans (id INTEGER PRIMARY KEY, principal_scaled INTEGER, rate_bps INTEGER, loan_type TEXT);
+                 CREATE TABLE loan_payments (id INTEGER PRIMARY KEY, loan_id INTEGER, paid INTEGER);",
             )
             .unwrap();
-            if v == 7 {
-                c.execute_batch("PRAGMA user_version = 7;").unwrap();
-            }
+            c.execute_batch(&format!("PRAGMA user_version = {v};")).unwrap();
             migrate(&c).unwrap();
             let cols = columns_of(&c, "loans").unwrap();
             assert!(cols.iter().any(|x| x == "principal_minor"), "v{v}: {cols:?}");
@@ -316,5 +376,19 @@ mod tests {
             migrate(&c).unwrap();
             assert_eq!(columns_of(&c, "loans").unwrap().len(), cols.len());
         }
+    }
+
+    #[test]
+    fn migrate_v10_creates_op_rules() {
+        let c = Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap(); // полностью до v10
+        c.execute_batch("DROP TABLE op_rules; PRAGMA user_version = 9;").unwrap();
+        migrate(&c).unwrap(); // v10 заново: правила пересозданы, ALTER/индексы — пережиты
+        let n: i64 = c.query_row("SELECT count(*) FROM sqlite_master WHERE name IN ('op_rules','idx_op_rule','idx_rule_due')", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 3);
+        assert!(columns_of(&c, "operations").unwrap().iter().any(|x| x == "rule_id"));
+        migrate(&c).unwrap();
+        let v: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, LATEST_VERSION);
     }
 }
