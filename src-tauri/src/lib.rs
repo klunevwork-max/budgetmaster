@@ -219,6 +219,7 @@ pub fn run() {
             commands_data::delete_operation,
             commands_data::add_rule,
             commands_data::list_rules,
+            commands_data::update_rule,
             commands_data::delete_rule,
             commands_data::generate_due_operations,
             loans::list_loans,

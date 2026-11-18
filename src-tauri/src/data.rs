@@ -1069,6 +1069,64 @@ pub fn create_rule(
     Ok((id, made))
 }
 
+/// Правка расписания: сумма, валюта/пересчёт, категория, комментарий, интервал,
+/// лимит и дата окончания. Якорь (дата начала) и тип не меняются — на них держится
+/// уже созданная история. Проводки, порождённые ранее, остаются как есть; меняются
+/// только будущие даты и суммы. Завершённое расписание можно «оживить», увеличив лимит
+/// или отодвинув окончание. Возвращает число новых проводок, созданных после правки.
+#[allow(clippy::too_many_arguments)]
+pub fn edit_rule(
+    conn: &Connection,
+    id: i64,
+    currency: &str,
+    amount_minor: i64,
+    category_id: Option<i64>,
+    comment: Option<&str>,
+    rec: &str,
+    count: Option<i64>,
+    end: Option<&str>,
+    to_currency: Option<&str>,
+    manual_rate: Option<&str>,
+    today: &str,
+) -> Result<usize> {
+    if !RECURRENCES.contains(&rec) { bail!("Интервал повтора: ежедневно, еженедельно, ежемесячно или ежегодно") }
+    let (kind, date_s): (String, String) = conn.query_row(
+        "SELECT type, date FROM op_rules WHERE id = ?1",
+        params![id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    ).optional()?.ok_or_else(|| anyhow!("Расписание не найдено"))?;
+    let anchor = NaiveDate::parse_from_str(&date_s, "%Y-%m-%d")?;
+    let end = match end {
+        Some(e) => {
+            validate_date(e)?;
+            let e = NaiveDate::parse_from_str(e, "%Y-%m-%d")?;
+            if e < anchor { bail!("Дата окончания раньше начала") }
+            Some(e)
+        }
+        None => None,
+    };
+    if let Some(c) = count {
+        if !(1..=600).contains(&c) { bail!("Число операций: от 1 до 600") }
+        let done: i64 = conn.query_row("SELECT done_count FROM op_rules WHERE id = ?1", params![id], |r| r.get(0))?;
+        if (c as i64) < done { bail!("Лимит меньше, чем уже создано операций ({done})") }
+    }
+    let to = norm_to_currency(to_currency, currency)?;
+    let rate = parse_rate(manual_rate)?;
+    if rate.is_some() && to.is_none() { bail!("Курс указан — выберите валюту пересчёта") }
+    let cur = to.clone().unwrap_or_else(|| currency.to_string());
+    if to.is_some() { convert_amount(conn, amount_minor, currency, &cur, &date_s, rate)?; }
+    validate_op(conn, &date_s, &kind, &cur, amount_minor, category_id, comment)?;
+
+    let n = conn.execute(
+        "UPDATE op_rules SET currency=?2, to_currency=?3, rate_scaled=?4, amount_minor=?5, category_id=?6,
+                comment=?7, recurrence=?8, recurrence_count=?9, recurrence_end=?10
+         WHERE id=?1",
+        params![id, currency, to, rate, amount_minor, category_id, comment, rec, count, end.map(|e| e.format("%Y-%m-%d").to_string())],
+    )?;
+    if n == 0 { bail!("Расписание не найдено") }
+    advance_rule(conn, id, today)
+}
+
 /// Порождает проводки расписания за все даты <= today. Возвращает число созданных.
 pub fn advance_rule(conn: &Connection, id: i64, today: &str) -> Result<usize> {
     let r = conn.query_row(
@@ -1569,6 +1627,45 @@ mod tests {
         let (id2, made2) = create_rule(&c, "2027-01-15", "income", "KZT", 100, None, None, "monthly", None, None, None, None, "2026-01-01").unwrap();
         assert_eq!(made2, 0);
         assert_eq!(list_rules(&c).unwrap().into_iter().find(|r| r.id == id2).unwrap().next_due.as_deref(), Some("2027-01-15"));
+    }
+
+    #[test]
+    fn edit_rule_revives_finished_schedule() {
+        let c = conn();
+        let sal = add_category(&c, "Зарплата", "income", false).unwrap();
+
+        // было с лимитом 3, якорь 2026-01-10, «сегодня» июнь → январь/февраль/март созданы, завершено
+        let (id, made) = create_rule(&c, "2026-01-10", "income", "KZT", 300_00, Some(sal), Some("зп"), "monthly", Some(3), None, None, None, "2026-06-01").unwrap();
+        assert_eq!(made, 3);
+        let rule = list_rules(&c).unwrap().into_iter().find(|r| r.id == id).unwrap();
+        assert_eq!(rule.next_due, None);
+        assert_eq!(rule.done_count, 3);
+
+        // убрали лимит (сделали бессрочным), сумму не меняли → апрель и май догоняются по-старому
+        let made = edit_rule(&c, id, "KZT", 300_00, Some(sal), Some("зп"), "monthly", None, None, None, None, "2026-06-01").unwrap();
+        assert_eq!(made, 2, "должны догнаться апрель и май");
+        let rule = list_rules(&c).unwrap().into_iter().find(|r| r.id == id).unwrap();
+        assert_eq!(rule.done_count, 5);
+        assert_eq!(rule.next_due.as_deref(), Some("2026-06-10"));
+
+        // все 5 порождённых проводок по старой сумме (правка суммы их не меняет)
+        let ops = list_operations(&c, None, None, None, Some(sal)).unwrap();
+        assert_eq!(ops.len(), 5);
+        assert!(ops.iter().filter(|o| o.rule_id == Some(id)).all(|o| o.amount_minor == 300_00));
+
+        // меняем сумму → будущие проводки получат новую, прошлые останутся как есть
+        assert_eq!(edit_rule(&c, id, "KZT", 350_00, Some(sal), Some("зп"), "monthly", None, None, None, None, "2026-06-01").unwrap(), 0);
+        assert_eq!(refresh_rules(&c, "2026-07-15").unwrap(), 2); // 10.06 и 10.07
+        let since_june = list_operations(&c, Some("2026-06-01"), None, None, Some(sal)).unwrap();
+        assert_eq!(since_june.len(), 2);
+        assert_eq!((since_june[0].date.as_str(), since_june[0].amount_minor), ("2026-06-10", 350_00));
+        assert_eq!((since_june[1].date.as_str(), since_june[1].amount_minor), ("2026-07-10", 350_00));
+
+        // валидация при правке
+        assert!(edit_rule(&c, id, "KZT", 100, Some(sal), None, "monthly", Some(4), None, None, None, "2026-06-01").is_err()); // лимит < done_count
+        assert!(edit_rule(&c, id, "KZT", 100, Some(sal), None, "hourly", None, None, None, None, "2026-06-01").is_err());
+        assert!(edit_rule(&c, id, "KZT", 100, Some(sal), None, "monthly", None, Some("2025-01-01"), None, None, "2026-06-01").is_err()); // окончание раньше якоря
+        assert!(edit_rule(&c, 999, "KZT", 100, Some(sal), None, "monthly", None, None, None, None, "2026-06-01").is_err()); // нет такого
     }
 
     #[test]

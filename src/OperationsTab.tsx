@@ -54,6 +54,7 @@ export function OperationsTab({ hide }: { hide: boolean }) {
   const [catId, setCatId] = useState("");
   const [comment, setComment] = useState("");
   const [editId, setEditId] = useState<number | null>(null);
+  const [ruleEditId, setRuleEditId] = useState<number | null>(null);
 
   // пересчёт в другую валюту
   const [toCur, setToCur] = useState("");
@@ -76,16 +77,40 @@ export function OperationsTab({ hide }: { hide: boolean }) {
   useEffect(() => { invoke<Category[]>("list_categories").then(setCats).catch((e) => setMsg(String(e))); }, []);
 
   function resetForm() {
-    setEditId(null); setAmount(""); setComment(""); setCatId("");
+    setEditId(null); setRuleEditId(null); setAmount(""); setComment(""); setCatId("");
     setRecurring(false); setCount(""); setUntil(""); setInterval("monthly");
     setToCur(""); setRate("");
+  }
+
+  function startEditRule(r: OpRule) {
+    setAdding(true); setMsg(""); setInfo(""); setEditId(null); setRuleEditId(r.id);
+    setDate(r.date); setOpType(r.type); setCurrency(r.currency);
+    setAmount(formatInput(whole(r.amount)));
+    setCatId(r.category_id ? String(r.category_id) : ""); setComment(r.comment ?? "");
+    setToCur(r.to_currency ?? ""); setRate(r.rate ?? "");
+    setRecurring(true); setInterval(r.recurrence);
+    setCount(r.recurrence_count ? String(r.recurrence_count) : "");
+    setUntil(r.recurrence_end ?? "");
   }
 
   async function save() {
     setMsg(""); setInfo("");
     const conv = { toCurrency: toCur || null, rate: rate || null };
     try {
-      if (editId !== null) {
+      if (ruleEditId !== null) {
+        const made = await invoke<number>("update_rule", {
+          id: ruleEditId, currency, amount,
+          categoryId: catId ? Number(catId) : null, comment: comment || null,
+          recurrence: interval,
+          recurrenceCount: count ? Number(count) : null,
+          recurrenceEnd: until || null,
+          ...conv,
+        });
+        setInfo(made > 0
+          ? `Расписание обновлено; дозагружено ${made} проводок за прошедшие даты.`
+          : "Расписание обновлено — изменения применятся к новым проводкам.");
+        resetForm();
+      } else if (editId !== null) {
         await invoke("update_operation", {
           id: editId, date, opType, currency, amount,
           categoryId: catId ? Number(catId) : null, comment: comment || null,
@@ -146,13 +171,15 @@ export function OperationsTab({ hide }: { hide: boolean }) {
 
       {adding && (
         <div style={card}>
-          <h3 style={{ margin: "0 0 12px 0", fontSize: 16 }}>{editId === null ? "Новая операция" : "Изменение операции"}</h3>
+          <h3 style={{ margin: "0 0 12px 0", fontSize: 16 }}>
+            {ruleEditId !== null ? "Изменение расписания" : editId === null ? "Новая операция" : "Изменение операции"}
+          </h3>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 12, alignItems: "end" }}>
             <label style={label}>Дата
-              <input type="date" style={input} value={date} onChange={(e) => { setDate(e.target.value); e.target.blur(); }} />
+              <input type="date" style={input} value={date} onChange={(e) => { setDate(e.target.value); e.target.blur(); }} disabled={ruleEditId !== null} />
             </label>
             <label style={label}>Тип
-              <select style={input} value={opType} onChange={(e) => { setOpType(e.target.value); setCatId(""); }}>
+              <select style={input} value={opType} onChange={(e) => { setOpType(e.target.value); setCatId(""); }} disabled={ruleEditId !== null}>
                 <option value="expense">Расход</option>
                 <option value="income">Доход</option>
               </select>
@@ -185,7 +212,7 @@ export function OperationsTab({ hide }: { hide: boolean }) {
             </label>
           </div>
 
-          {editId === null && (
+          {ruleEditId === null && editId === null && (
             <div style={{ marginTop: 16, borderTop: "1px solid #1f2937", paddingTop: 14 }}>
               <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer" }}>
                 <input type="checkbox" checked={recurring} onChange={(e) => setRecurring(e.target.checked)} />
@@ -217,8 +244,37 @@ export function OperationsTab({ hide }: { hide: boolean }) {
             </div>
           )}
 
+          {ruleEditId !== null && (
+            <div style={{ marginTop: 16, borderTop: "1px solid #1f2937", paddingTop: 14 }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 12, alignItems: "end" }}>
+                <label style={label}>Периодичность
+                  <select style={input} value={interval} onChange={(e) => setInterval(e.target.value)}>
+                    <option value="daily">Ежедневно</option>
+                    <option value="weekly">Еженедельно</option>
+                    <option value="monthly">Ежемесячно</option>
+                    <option value="yearly">Ежегодно</option>
+                  </select>
+                </label>
+                <label style={label}>Число операций
+                  <input style={{ ...input, width: 110 }} inputMode="numeric" placeholder="без ограничений" value={count} onChange={(e) => setCount(e.target.value.replace(/\D/g, ""))} />
+                </label>
+                <label style={label}>Повторять до
+                  <input type="date" style={input} value={until} onChange={(e) => { setUntil(e.target.value); e.target.blur(); }} />
+                </label>
+              </div>
+              <p style={{ fontSize: 12, color: "#6b7280", margin: "10px 0 0 0" }}>
+                Уже созданные проводки не меняются — новые параметры повлияют только на будущие даты. Если расписание завершилось,
+                увеличьте лимит или отодвиньте окончание — оно возобновится и догонит пропущенные прошедшие даты.
+              </p>
+            </div>
+          )}
+
+          {editId !== null && (
+            <p style={{ fontSize: 12, color: "#6b7280", margin: "12px 0 0 0" }}>Проводка, созданная расписанием, правится как обычная: изменения коснутся только её.</p>
+          )}
+
           <div style={{ display: "flex", gap: 8, marginTop: 16 }}>
-            <button style={btnPrimary} disabled={!amount} onClick={save}>{editId === null ? "Сохранить" : "Обновить"}</button>
+            <button style={btnPrimary} disabled={!amount} onClick={save}>{(editId !== null || ruleEditId !== null) ? "Обновить" : "Сохранить"}</button>
             <button style={btnSecondary} onClick={() => { resetForm(); setAdding(false); }}>Отмена</button>
           </div>
         </div>
@@ -242,6 +298,7 @@ export function OperationsTab({ hide }: { hide: boolean }) {
                   <span style={{ fontSize: 12, color: r.next_due ? "#9ca3af" : "#6b7280" }}>
                     {r.done_count}{r.recurrence_count ? `/${r.recurrence_count}` : ""} {r.next_due ? <>• далее {r.next_due}</> : "• завершено"}
                   </span>
+                  <button style={btnSecondary} onClick={() => startEditRule(r)}>Изменить</button>
                   <DeleteButton text="Удалить расписание" onConfirm={() => { void act(() => invoke("delete_rule", { id: r.id })); }} />
                 </span>
               </div>

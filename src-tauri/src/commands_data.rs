@@ -265,6 +265,28 @@ pub async fn list_rules(state: State<'_, AppState>) -> Result<Vec<data::OpRule>,
     with_conn(&state, |c| data::list_rules(c))
 }
 
+/// Правка расписания; возвращает число проводок, созданных после правки (догон за прошедшие даты).
+#[tauri::command]
+pub async fn update_rule(
+    state: State<'_, AppState>,
+    id: i64,
+    currency: String,
+    amount: String,
+    category_id: Option<i64>,
+    comment: Option<String>,
+    recurrence: String,
+    recurrence_count: Option<i64>,
+    recurrence_end: Option<String>,
+    to_currency: Option<String>,
+    rate: Option<String>,
+) -> Result<usize, String> {
+    let today = crate::rates::today();
+    with_conn(&state, |c| {
+        data::edit_rule(c, id, &currency, money::parse_amount(&amount)?, category_id, comment.as_deref(),
+            &recurrence, recurrence_count, recurrence_end.as_deref(), to_currency.as_deref(), rate.as_deref(), &today)
+    })
+}
+
 #[tauri::command]
 pub async fn delete_rule(state: State<'_, AppState>, id: i64) -> Result<(), String> {
     with_conn(&state, |c| data::remove_rule(c, id))
