@@ -5,8 +5,9 @@ import { OperationsTab } from "./OperationsTab";
 import { AccountsNewTab } from "./AccountsNewTab";
 import ReportNewTab from "./ReportNewTab";
 import { SnapshotsMatrixTab } from "./SnapshotsMatrix";
-import { useCallback, useEffect, useState, ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { CurrentTab, LinesTab, Snapshots } from "./Balances";
 import { BalancesNewTab } from "./BalancesNew";
 import ReportTab from "./ReportTab";
@@ -128,6 +129,8 @@ function RatesTab() {
   const [from, setFrom] = useState(daysAgo(30));
   const [to, setTo] = useState(today());
   const [daysWin, setDaysWin] = useState<number | null>(45); // фильтр показа, по умолчанию 45 дней назад
+  const [prog, setProg] = useState("");
+  const unlisten = useRef<UnlistenFn | null>(null);
 
   const load = useCallback(async () => {
     setRows(await invoke<RateRow[]>("list_exchange_rates"));
@@ -138,15 +141,21 @@ function RatesTab() {
   }, [load]);
 
   async function handleFetchRange() {
-    setMsg(""); setNote(""); setLoading(true);
+    setMsg(""); setNote(""); setProg(""); setLoading(true);
     try {
+      unlisten.current = await listen<{ done: number; total: number }>("rates-progress", (e) => {
+        setProg(`${e.payload.done}/${e.payload.total}`);
+      });
       const r = await invoke<RateRefresh>("fetch_rates_range", { dateFrom: from, dateTo: to });
       if (r.offline) setMsg("Не удалось загрузить ни одной даты — проверьте интернет");
+      else if (r.fetched === 0 && r.failed.length === 0) setNote(`Все курсы за период уже были в кэше (${r.requested} дат)`);
       else setNote(`Запрошено дат: ${r.requested}, загружено: ${r.fetched}` + (r.failed.length ? `; ошибок: ${r.failed.length} (${r.failed.slice(0, 5).join(", ")}${r.failed.length > 5 ? "…" : ""})` : ""));
       await load();
     } catch (e) {
       setMsg(String(e));
     } finally {
+      unlisten.current?.();
+      unlisten.current = null;
       setLoading(false);
     }
   }
@@ -183,7 +192,7 @@ function RatesTab() {
             <input type="date" style={rInput} value={to} min={from} max={today()} onChange={(e) => { setTo(e.target.value); e.target.blur(); }} />
           </label>
           <button style={{ ...rBtn, opacity: loading ? 0.6 : 1 }} onClick={handleFetchRange} disabled={loading}>
-            {loading ? "Загрузка…" : "Загрузить за период"}
+            {loading ? `Загрузка… ${prog}` : "Загрузить за период"}
           </button>
         </div>
       </div>

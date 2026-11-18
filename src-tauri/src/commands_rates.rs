@@ -1,6 +1,6 @@
 use serde::Serialize;
 use std::time::Duration;
-use tauri::State;
+use tauri::{Emitter, State};
 
 use crate::{dates, rates, AppState};
 
@@ -46,16 +46,29 @@ pub async fn ensure_rates(state: &State<'_, AppState>, dates: Vec<String>) -> Re
     if todo.is_empty() {
         return Ok(RefreshReport { requested: uniq.len(), fetched: 0, failed: vec![], offline: false, skipped: !needed });
     }
-    let (fetched, failed) = fetch_and_store(state, todo).await;
+    let (fetched, failed) = fetch_and_store(state, todo, None, 0).await;
     let offline = fetched == 0 && !failed.is_empty();
     Ok(RefreshReport { requested: uniq.len(), fetched, failed, offline, skipped: false })
+}
+
+#[derive(Serialize, Clone)]
+struct RatesProgress {
+    done: usize,
+    total: usize,
+    fetched: usize,
+    failed: usize,
 }
 
 /// Явная загрузка курсов НБРК за период [from; to] включительно (до 400 дней).
 /// В отличие от ensure_rates, качает даже когда иностранных валют в базе нет —
 /// пользователь нажал кнопку осознанно. Уже закэшированные даты пропускаются.
 #[tauri::command]
-pub async fn fetch_rates_range(state: State<'_, AppState>, date_from: String, date_to: String) -> Result<RefreshReport, String> {
+pub async fn fetch_rates_range(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    date_from: String,
+    date_to: String,
+) -> Result<RefreshReport, String> {
     dates::validate_date(&date_from).map_err(|e| e.to_string())?;
     dates::validate_date(&date_to).map_err(|e| e.to_string())?;
     let from = parse_iso(&date_from)?;
@@ -79,13 +92,20 @@ pub async fn fetch_rates_range(state: State<'_, AppState>, date_from: String, da
         let s = g.as_ref().ok_or_else(|| "Не выполнен вход".to_string())?;
         rates::dates_to_fetch(&s.conn, &all).map_err(|e| e.to_string())?
     };
-    let (fetched, failed) = fetch_and_store(&state, todo).await;
+    let total = todo.len();
+    let (fetched, failed) = fetch_and_store(&state, todo, Some(&app), total).await;
     let offline = fetched == 0 && !failed.is_empty();
     Ok(RefreshReport { requested: all.len(), fetched, failed, offline, skipped: false })
 }
 
 /// Скачивает список дат и пишет в кэш; ошибки по одной дате не ломают остальные.
-async fn fetch_and_store(state: &State<'_, AppState>, todo: Vec<String>) -> (usize, Vec<String>) {
+/// При наличии `app` шлёт в UI события `rates-progress` (done/total по датам, подлежащим загрузке).
+async fn fetch_and_store(
+    state: &State<'_, AppState>,
+    todo: Vec<String>,
+    app: Option<&tauri::AppHandle>,
+    total: usize,
+) -> (usize, Vec<String>) {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .user_agent("BudgetMaster/0.1")
@@ -109,6 +129,9 @@ async fn fetch_and_store(state: &State<'_, AppState>, todo: Vec<String>) -> (usi
                 }
             }
             Err(_) => failed.push(d),
+        }
+        if let Some(app) = app {
+            let _ = app.emit("rates-progress", RatesProgress { done: fetched + failed.len(), total, fetched, failed: failed.len() });
         }
     }
     (fetched, failed)
