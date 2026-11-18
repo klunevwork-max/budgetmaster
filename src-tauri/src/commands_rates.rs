@@ -4,6 +4,10 @@ use tauri::State;
 
 use crate::{dates, rates, AppState};
 
+fn parse_iso(s: &str) -> Result<chrono::NaiveDate, String> {
+    chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").map_err(|_| "Некорректная дата".to_string())
+}
+
 #[derive(Serialize)]
 pub struct RefreshReport {
     pub requested: usize,
@@ -42,12 +46,52 @@ pub async fn ensure_rates(state: &State<'_, AppState>, dates: Vec<String>) -> Re
     if todo.is_empty() {
         return Ok(RefreshReport { requested: uniq.len(), fetched: 0, failed: vec![], offline: false, skipped: !needed });
     }
+    let (fetched, failed) = fetch_and_store(state, todo).await;
+    let offline = fetched == 0 && !failed.is_empty();
+    Ok(RefreshReport { requested: uniq.len(), fetched, failed, offline, skipped: false })
+}
 
+/// Явная загрузка курсов НБРК за период [from; to] включительно (до 400 дней).
+/// В отличие от ensure_rates, качает даже когда иностранных валют в базе нет —
+/// пользователь нажал кнопку осознанно. Уже закэшированные даты пропускаются.
+#[tauri::command]
+pub async fn fetch_rates_range(state: State<'_, AppState>, date_from: String, date_to: String) -> Result<RefreshReport, String> {
+    dates::validate_date(&date_from).map_err(|e| e.to_string())?;
+    dates::validate_date(&date_to).map_err(|e| e.to_string())?;
+    let from = parse_iso(&date_from)?;
+    let mut to = parse_iso(&date_to)?;
+    if to < from {
+        return Err("Конец периода раньше начала".into());
+    }
+    let today = parse_iso(&rates::today())?;
+    if to > today {
+        to = today; // будущие курсы не качаем
+    }
+    let days = (to - from).num_days() + 1;
+    if days > 400 {
+        return Err("Период длиннее 400 дней — разбейте загрузку".into());
+    }
+    let all: Vec<String> = (0..days)
+        .map(|k| (from + chrono::Duration::days(k)).format("%Y-%m-%d").to_string())
+        .collect();
+    let todo = {
+        let g = state.session.lock().unwrap();
+        let s = g.as_ref().ok_or_else(|| "Не выполнен вход".to_string())?;
+        rates::dates_to_fetch(&s.conn, &all).map_err(|e| e.to_string())?
+    };
+    let (fetched, failed) = fetch_and_store(&state, todo).await;
+    let offline = fetched == 0 && !failed.is_empty();
+    Ok(RefreshReport { requested: all.len(), fetched, failed, offline, skipped: false })
+}
+
+/// Скачивает список дат и пишет в кэш; ошибки по одной дате не ломают остальные.
+async fn fetch_and_store(state: &State<'_, AppState>, todo: Vec<String>) -> (usize, Vec<String>) {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .user_agent("BudgetMaster/0.1")
         .build()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())
+        .expect("клиент HTTP");
     let today = rates::today();
 
     let mut fetched = 0usize;
@@ -57,13 +101,15 @@ pub async fn ensure_rates(state: &State<'_, AppState>, dates: Vec<String>) -> Re
             Ok(day) => {
                 let g = state.session.lock().unwrap();
                 if let Some(s) = g.as_ref() {
-                    rates::store_day(&s.conn, &d, &day, &today).map_err(|e| e.to_string())?;
-                    fetched += 1;
+                    if rates::store_day(&s.conn, &d, &day, &today).is_ok() {
+                        fetched += 1;
+                    } else {
+                        failed.push(d);
+                    }
                 }
             }
             Err(_) => failed.push(d),
         }
     }
-    let offline = fetched == 0 && !failed.is_empty();
-    Ok(RefreshReport { requested: uniq.len(), fetched, failed, offline, skipped: false })
+    (fetched, failed)
 }

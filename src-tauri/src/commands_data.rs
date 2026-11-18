@@ -1,4 +1,3 @@
-use crate::rates;
 use rusqlite::Connection;
 use tauri::State;
 
@@ -316,18 +315,3 @@ pub async fn list_exchange_rates(state: State<'_, AppState>) -> Result<Vec<data:
     with_conn(&state, |c| data::list_exchange_rates(c))
 }
 
-#[tauri::command]
-pub async fn fetch_latest_rates(state: State<'_, AppState>, target_date: String) -> Result<(), String> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-        .map_err(|e| e.to_string())?;
-    
-    let day_rates = rates::fetch_for_date(&client, &target_date)
-        .await
-        .map_err(|e| e.to_string())?;
-
-    with_conn(&state, |c| {
-        rates::store_day(c, &target_date, &day_rates, &target_date)
-    })
-}
