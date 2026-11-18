@@ -162,7 +162,13 @@ export function DateText(props: { value: string; onChange: (iso: string) => void
           setText(out);
         }}
         onBlur={commit}
-        onKeyDown={(e) => { if (e.key === "Enter") commit(); }}
+        onKeyDown={(e) => {
+          if (e.key !== "Enter") return;
+          commit();
+          const iso = uiToIso(text);
+          if (iso) { const m = /^(\d{4})-(\d{2})-\d{2}$/.exec(iso)!; setView([Number(m[1]), Number(m[2])]); } // показать введённый месяц
+          setOpen(false);
+        }}
       />
       <button
         type="button"
