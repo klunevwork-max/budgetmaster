@@ -921,6 +921,10 @@ fn validate_op(
     if comment.as_ref().map_or(false, |c| c.chars().count() > 500) {
         bail!("Комментарий: не более 500 символов");
     }
+    // хотя бы один след: без категории и комментария проводку не найти и не объяснить
+    if category_id.is_none() && comment.is_none() {
+        bail!("Укажите категорию или напишите комментарий");
+    }
     Ok(comment)
 }
 
@@ -1603,6 +1607,13 @@ mod tests {
 
         delete_operation(&c, op2).unwrap();
         delete_category(&c, sal).unwrap(); // теперь можно
+
+        // ни категории, ни комментария — проводке не место в журнале; пробелы не считаются
+        assert!(add_operation(&c, "2026-11-03", "expense", "KZT", 100, None, None).is_err());
+        assert!(add_operation(&c, "2026-11-03", "expense", "KZT", 100, None, Some("   ")).is_err());
+        let trace_only = add_operation(&c, "2026-11-03", "expense", "KZT", 100, None, Some("мелочь")).unwrap();
+        assert_eq!(list_operations(&c, Some("2026-11-03"), None, None, None).unwrap().len(), 1);
+        delete_operation(&c, trace_only).unwrap();
     }
 
     #[test]
@@ -1646,7 +1657,7 @@ mod tests {
         let c = conn();
         // бесконечное правило до даты окончания: недельное, якорь 2026-05-01, окончание 2026-06-05,
         // «сегодня» 2026-12-01 → все 6 дат созданы, правило завершено
-        let (_id, made) = create_rule(&c, "2026-05-01", "expense", "KZT", 50_00, None, None, "weekly", None, Some("2026-06-05"), None, None, "2026-12-01").unwrap();
+        let (_id, made) = create_rule(&c, "2026-05-01", "expense", "KZT", 50_00, None, Some("абонемент"), "weekly", None, Some("2026-06-05"), None, None, "2026-12-01").unwrap();
         assert_eq!(made, 6);
         let rule = list_rules(&c).unwrap().remove(0);
         assert_eq!(rule.next_due, None);
@@ -1658,7 +1669,7 @@ mod tests {
         assert!(create_rule(&c, "2026-01-01", "income", "KZT", 1, None, None, "daily", Some(700), None, None, None, "2026-01-01").is_err());
         assert!(create_rule(&c, "2026-01-01", "income", "KZT", 1, None, None, "daily", None, Some("2025-12-31"), None, None, "2026-01-01").is_err());
         // будущая дата: правило создано, но проводок пока нет
-        let (id2, made2) = create_rule(&c, "2027-01-15", "income", "KZT", 100, None, None, "monthly", None, None, None, None, "2026-01-01").unwrap();
+        let (id2, made2) = create_rule(&c, "2027-01-15", "income", "KZT", 100, None, Some("аренда"), "monthly", None, None, None, None, "2026-01-01").unwrap();
         assert_eq!(made2, 0);
         assert_eq!(list_rules(&c).unwrap().into_iter().find(|r| r.id == id2).unwrap().next_due.as_deref(), Some("2027-01-15"));
     }
@@ -1718,17 +1729,17 @@ mod tests {
         assert_eq!(o.amount_minor, 4_805_500);
 
         // ручной курс EUR→USD = 1.1
-        let id2 = add_operation_converted(&c, "2026-03-01", "income", "EUR", 50_000, None, None, Some("USD"), Some("1.1")).unwrap();
+        let id2 = add_operation_converted(&c, "2026-03-01", "income", "EUR", 50_000, None, Some("обмен"), Some("USD"), Some("1.1")).unwrap();
         let o2 = list_operations(&c, None, None, None, None).unwrap().into_iter().find(|x| x.id == id2).unwrap();
         assert_eq!(o2.currency, "USD");
         assert_eq!(o2.amount_minor, 55_000);
 
         // валюта без курса на дату — ошибка; при отсутствии точной даты — откат на ближайший прошлый
-        assert!(add_operation_converted(&c, "2026-05-01", "expense", "EUR", 100, None, None, Some("KZT"), None).is_err());
-        assert!(add_operation_converted(&c, "2026-02-10", "expense", "USD", 10_000, None, None, Some("KZT"), None).is_ok()); // возьмёт курс 01.02
+        assert!(add_operation_converted(&c, "2026-05-01", "expense", "EUR", 100, None, Some("нет курса"), Some("KZT"), None).is_err());
+        assert!(add_operation_converted(&c, "2026-02-10", "expense", "USD", 10_000, None, Some("старый курс"), Some("KZT"), None).is_ok()); // возьмёт курс 01.02
 
         // правило с ручным курсом: каждая проводка конвертируется им же
-        let (rid, made) = create_rule(&c, "2025-11-01", "expense", "EUR", 10_000, None, None, "monthly", Some(2), None, Some("KZT"), Some("500"), "2026-01-01").unwrap();
+        let (rid, made) = create_rule(&c, "2025-11-01", "expense", "EUR", 10_000, None, Some("евро-рассылка"), "monthly", Some(2), None, Some("KZT"), Some("500"), "2026-01-01").unwrap();
         assert_eq!(made, 2);
         let ops: Vec<_> = list_operations(&c, None, None, None, None).unwrap().into_iter().filter(|o| o.rule_id == Some(rid)).collect();
         assert_eq!(ops.len(), 2);

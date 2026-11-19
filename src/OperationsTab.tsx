@@ -121,6 +121,7 @@ export function OperationsTab({ hide }: { hide: boolean }) {
 
   async function save() {
     setMsg(""); setInfo("");
+    if (!catId && !comment.trim()) { setMsg("Укажите категорию или напишите комментарий — иначе проводку не найти"); return; }
     const conv = { toCurrency: toCur || null, rate: rate || null };
     try {
       if (ruleEditId !== null) {
@@ -235,12 +236,12 @@ export function OperationsTab({ hide }: { hide: boolean }) {
             </label>
             <label style={label}>Категория
               <select style={input} value={catId} onChange={(e) => setCatId(e.target.value)}>
-                <option value="">— без категории —</option>
+                <option value="">— не выбрана —</option>
                 {cats.filter((c) => c.type === opType).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
               </select>
             </label>
             <label style={label}>Комментарий
-              <input style={input} placeholder="необязательно" value={comment} onChange={(e) => setComment(e.target.value)} />
+              <input style={input} placeholder="если без категории — обязателен" value={comment} onChange={(e) => setComment(e.target.value)} />
             </label>
           </div>
 

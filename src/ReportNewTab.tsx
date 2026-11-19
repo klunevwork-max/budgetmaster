@@ -288,7 +288,7 @@ export default function ReportNewTab({ hide }: { hide: boolean }) {
                         {KIND_LABEL[o.kind] ?? o.kind}
                       </span>
                       <span style={{ fontVariantNumeric: "tabular-nums", fontWeight: 600 }}><Amt a={o.amount} hide={hide} neg={o.kind === "expense" || o.kind === "loan" ? true : undefined} /> {o.currency}</span>
-                      <span style={{ color: "#6b7280" }}>{o.label ?? "без категории"}</span>
+                      {o.label && <span style={{ color: "#6b7280" }}>{o.label}</span>}
                       {o.comment && <span style={{ color: "#9ca3af", fontSize: 12 }}>{o.comment}</span>}
                     </div>
                   ))}
