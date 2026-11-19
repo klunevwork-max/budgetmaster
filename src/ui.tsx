@@ -94,6 +94,9 @@ export function DateText(props: { value: string; onChange: (iso: string) => void
   });
   const root = useRef<HTMLSpanElement>(null);
   const [flip, setFlip] = useState<{ x: boolean; up: boolean }>({ x: false, up: false });
+  // прямоугольник поля на момент открытия: календарь рендерится position:fixed,
+  // чтобы его не обрезали карточки с overflow:hidden (например, шапка отчёта)
+  const [anchor, setAnchor] = useState<{ left: number; right: number; top: number; bottom: number } | null>(null);
 
   useEffect(() => { setText(isoToUi(props.value)); }, [props.value]);
 
@@ -116,9 +119,18 @@ export function DateText(props: { value: string; onChange: (iso: string) => void
       if (root.current && !root.current.contains(e.target as Node)) { commit(); setOpen(false); }
     };
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    // координаты fixed якоря устаревают при прокрутке — закрываем (как в нативных пикерах)
+    const onScroll = () => setOpen(false);
     document.addEventListener("mousedown", onDown);
     document.addEventListener("keydown", onKey);
-    return () => { document.removeEventListener("mousedown", onDown); document.removeEventListener("keydown", onKey); };
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", onScroll);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", onScroll);
+    };
   });
 
   function shift(delta: number) {
@@ -134,7 +146,10 @@ export function DateText(props: { value: string; onChange: (iso: string) => void
       const m = /^(\d{4})-(\d{2})-\d{2}$/.exec(props.value);
       if (m) setView([Number(m[1]), Number(m[2])]);
       const r = root.current?.getBoundingClientRect();
-      if (r) setFlip({ x: r.left + 256 > window.innerWidth, up: r.bottom + 280 > window.innerHeight });
+      if (r) {
+        setAnchor({ left: r.left, right: r.right, top: r.top, bottom: r.bottom });
+        setFlip({ x: r.left + 256 > window.innerWidth, up: r.bottom + 280 > window.innerHeight });
+      }
     }
     setOpen(!open);
   }
@@ -182,11 +197,11 @@ export function DateText(props: { value: string; onChange: (iso: string) => void
           <path d="M8 3v4M16 3v4M3 10h18" />
         </svg>
       </button>
-      {open && (
+      {open && anchor && (
         <div style={{
-          position: "absolute", zIndex: 100, width: 248,
-          top: flip.up ? "auto" : "calc(100% + 4px)", bottom: flip.up ? "calc(100% + 4px)" : "auto",
-          left: flip.x ? "auto" : 0, right: flip.x ? 0 : "auto",
+          position: "fixed", zIndex: 100, width: 248,
+          top: flip.up ? "auto" : anchor.bottom + 4, bottom: flip.up ? window.innerHeight - anchor.top + 4 : "auto",
+          left: flip.x ? "auto" : anchor.left, right: flip.x ? window.innerWidth - anchor.right : "auto",
           background: "#111827", border: "1px solid #374151", borderRadius: 10, padding: 10, boxShadow: "0 8px 24px rgba(0,0,0,.45)", color: "#e5e7eb",
         }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
