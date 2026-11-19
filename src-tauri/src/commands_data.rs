@@ -175,13 +175,13 @@ pub async fn list_categories(state: State<'_, AppState>) -> Result<Vec<data::Cat
 }
 
 #[tauri::command]
-pub async fn add_category(state: State<'_, AppState>, name: String, cat_type: String, is_interest: bool, is_tax: bool) -> Result<i64, String> {
-    with_conn(&state, |c| data::add_category(c, &name, &cat_type, is_interest, is_tax))
+pub async fn add_category(state: State<'_, AppState>, name: String, cat_type: String) -> Result<i64, String> {
+    with_conn(&state, |c| data::add_category(c, &name, &cat_type))
 }
 
 #[tauri::command]
-pub async fn update_category(state: State<'_, AppState>, id: i64, name: String, cat_type: String, is_interest: bool, is_tax: bool) -> Result<(), String> {
-    with_conn(&state, |c| data::update_category(c, id, &name, &cat_type, is_interest, is_tax))
+pub async fn update_category(state: State<'_, AppState>, id: i64, name: String, cat_type: String) -> Result<(), String> {
+    with_conn(&state, |c| data::update_category(c, id, &name, &cat_type))
 }
 
 #[tauri::command]

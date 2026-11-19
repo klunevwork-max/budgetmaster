@@ -4,7 +4,7 @@ use std::path::Path;
 
 use crate::kdf::key_pragma;
 
-pub const LATEST_VERSION: i64 = 11;
+pub const LATEST_VERSION: i64 = 12;
 
 pub fn open_with_key(path: &Path, key: &[u8; 32], salt: &[u8; 16]) -> Result<Connection> {
     let conn = Connection::open(path)?;
@@ -102,7 +102,20 @@ pub fn migrate(conn: &Connection) -> Result<()> {
     }
     if v < 11 {
         // Категории-налоги: помечаются, чтобы в отчёте можно было «исключить налоги».
+        // В v12 признак убрали в пользу имени категории — колонка остаётся только в старых БД.
         let _ = conn.execute("ALTER TABLE categories ADD COLUMN is_tax INTEGER NOT NULL DEFAULT 0", []);
+        let sql = format!("BEGIN;\nPRAGMA user_version = {LATEST_VERSION};\nCOMMIT;");
+        if let Err(e) = conn.execute_batch(&sql) { let _ = conn.execute_batch("ROLLBACK;"); return Err(e.into()); }
+    }
+    if v < 12 {
+        // У категорий нет служебных признаков: «налог» определяется по имени категории
+        // (Налог / Налоги / Налоговый…), а «проценты» нигде не использовались.
+        let cols = columns_of(conn, "categories")?;
+        for col in ["is_interest", "is_tax"] {
+            if cols.iter().any(|c| c == col) {
+                let _ = conn.execute(&format!("ALTER TABLE categories DROP COLUMN {col}"), []);
+            }
+        }
         let sql = format!("BEGIN;\nPRAGMA user_version = {LATEST_VERSION};\nCOMMIT;");
         if let Err(e) = conn.execute_batch(&sql) { let _ = conn.execute_batch("ROLLBACK;"); return Err(e.into()); }
     }

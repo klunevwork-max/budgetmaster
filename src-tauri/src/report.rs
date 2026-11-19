@@ -149,6 +149,12 @@ fn shown_cur<'c>(cur: &'c str, rc: &'c str) -> &'c str {
     if cur == "KZT" { rc } else { cur }
 }
 
+/// Налоговая категория определяется по имени: «Налог», «Налоги», «Налоговый…».
+/// Служебных признаков у категорий больше нет.
+fn is_tax_category(name: Option<&str>) -> bool {
+    name.map_or(false, |n| n.trim().to_lowercase().starts_with("налог"))
+}
+
 fn report_rate(kind: &str, cur: &str, r: &Rate, as_of: &str) -> ReportRate {
     ReportRate {
         kind: kind.to_string(),
@@ -566,7 +572,7 @@ pub fn build(conn: &Connection, p: &Period, opts: &ReportOpts) -> Result<Report>
 
     {
         let mut st = conn.prepare(
-            "SELECT o.date, o.currency, o.type, o.amount_minor, c.name, o.comment, COALESCE(c.is_tax, 0)
+            "SELECT o.date, o.currency, o.type, o.amount_minor, c.name, o.comment
              FROM operations o LEFT JOIN categories c ON c.id = o.category_id
              WHERE o.date > ?1 AND o.date <= ?2 ORDER BY o.date, o.id",
         )?;
@@ -575,13 +581,12 @@ pub fn build(conn: &Connection, p: &Period, opts: &ReportOpts) -> Result<Report>
                 Ok((
                     r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?,
                     r.get::<_, i64>(3)?, r.get::<_, Option<String>>(4)?, r.get::<_, Option<String>>(5)?,
-                    r.get::<_, i64>(6)?,
                 ))
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
 
-        for (date, cur, kind, minor, cat, comment, is_tax) in ops {
-            if opts.no_taxes && is_tax != 0 {
+        for (date, cur, kind, minor, cat, comment) in ops {
+            if opts.no_taxes && is_tax_category(cat.as_deref()) {
                 continue;
             }
             if opts.no_reserves && RESERVES.contains(&cur.as_str()) {
@@ -804,7 +809,7 @@ mod tests {
         let loan_id = create_loan(&c, "Кредит", "KZT", 1_200_000, 0, "2026-01-15", 12, "annuity").unwrap();
         record_repayment(&c, loan_id, "2026-02-20", 300_000, "payment").unwrap();
         // операции: доход 100 USD (10.02), расход 500 KZT «Продукты», расход 1000 KZT «Налоги» (tax)
-        c.execute("INSERT INTO categories(name, type, is_interest, is_tax) VALUES ('Продукты','expense',0,0), ('Налоги','expense',0,1)", []).unwrap();
+        c.execute("INSERT INTO categories(name, type) VALUES ('Продукты','expense'), ('Налоги','expense')", []).unwrap();
         c.execute("INSERT INTO operations(date, type, currency, amount_minor, category_id, comment) VALUES ('2026-02-10','income','USD',10000,NULL,'')", []).unwrap();
         c.execute("INSERT INTO operations(date, type, currency, amount_minor, category_id, comment) VALUES ('2026-02-20','expense','KZT',50000,1,'')", []).unwrap();
         c.execute("INSERT INTO operations(date, type, currency, amount_minor, category_id, comment) VALUES ('2026-02-21','expense','KZT',100000,2,'')", []).unwrap();

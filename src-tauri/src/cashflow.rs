@@ -238,8 +238,8 @@ mod tests {
             "INSERT INTO exchange_rates(resolved_for_date, currency, source_date, rate_scaled, quant, source, needs_recheck) VALUES ('2026-03-01','USD','2026-03-01',500000000,1,'nbrk',0)",
             [],
         ).unwrap();
-        let food = add_category(&c, "Продукты", "expense", false, false).unwrap();
-        let sal = add_category(&c, "Зарплата", "income", false, false).unwrap();
+        let food = add_category(&c, "Продукты", "expense").unwrap();
+        let sal = add_category(&c, "Зарплата", "income").unwrap();
         // зарплата 400 000 ежемесячно
         create_rule(&c, "2026-01-05", "income", "KZT", 40_000_000, Some(sal), None, "monthly", None, None, None, None, "2026-03-01").unwrap();
         // подписка 100.00 USD еженедельно → 433.33 USD/мес → ×500 = 216 665.00 KZT/мес
@@ -275,7 +275,7 @@ mod tests {
     #[test]
     fn finished_rules_skipped() {
         let c = conn();
-        let cat = add_category(&c, "Связь", "expense", false, false).unwrap();
+        let cat = add_category(&c, "Связь", "expense").unwrap();
         // расписание на 1 вхождение: единственная проводка создаётся сразу — план пуст
         create_rule(&c, "2026-01-05", "expense", "KZT", 5_000_00, Some(cat), None, "monthly", Some(1), None, None, None, "2026-03-01").unwrap();
         let cf = build(&c, "2026-03-01").unwrap();

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AmountInput, Amt, DateText, DeleteButton, formatInput, today, whole } from "./ui";
 
-type Category = { id: number; name: string; type: string; is_interest: boolean };
+type Category = { id: number; name: string; type: string };
 type Operation = {
   id: number; date: string; type: string; currency: string;
   amount_minor: number; amount: string;

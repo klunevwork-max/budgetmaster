@@ -765,18 +765,16 @@ pub fn discard_drafts(conn: &Connection, date: &str) -> Result<usize> {
 pub struct Category {
     pub id: i64,
     pub name: Option<String>,
-    pub is_tax: bool,
     #[serde(rename = "type")]
     pub kind: String,
-    pub is_interest: bool,
 }
 
 pub fn list_categories(conn: &Connection) -> Result<Vec<Category>> {
     let mut st = conn.prepare(
-        "SELECT id, name, type, is_interest, is_tax FROM categories ORDER BY type, name COLLATE NOCASE",
+        "SELECT id, name, type FROM categories ORDER BY type, name COLLATE NOCASE",
     )?;
     let rows = st.query_map([], |r| {
-        Ok(Category { id: r.get(0)?, name: r.get(1)?, kind: r.get(2)?, is_interest: r.get::<_, i64>(3)? != 0, is_tax: r.get::<_, i64>(4)? != 0 })
+        Ok(Category { id: r.get(0)?, name: r.get(1)?, kind: r.get(2)? })
     })?;
     Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
 }
@@ -805,18 +803,18 @@ fn name_exists(conn: &Connection, kind: &str, name: &str, except_id: i64) -> Res
     Ok(false)
 }
 
-pub fn add_category(conn: &Connection, name: &str, kind: &str, is_interest: bool, is_tax: bool) -> Result<i64> {
+pub fn add_category(conn: &Connection, name: &str, kind: &str) -> Result<i64> {
     let name = clean_name(name)?;
     check_kind(kind)?;
     if name_exists(conn, kind, &name, -1)? { bail!("Такая категория уже существует") }
     conn.execute(
-        "INSERT INTO categories(name, type, is_interest, is_tax) VALUES (?1, ?2, ?3, ?4)",
-        params![name, kind, is_interest as i64, is_tax as i64],
+        "INSERT INTO categories(name, type) VALUES (?1, ?2)",
+        params![name, kind],
     )?;
     Ok(conn.last_insert_rowid())
 }
 
-pub fn update_category(conn: &Connection, id: i64, name: &str, kind: &str, is_interest: bool, is_tax: bool) -> Result<()> {
+pub fn update_category(conn: &Connection, id: i64, name: &str, kind: &str) -> Result<()> {
     let name = clean_name(name)?;
     check_kind(kind)?;
     let cur: Option<String> = conn
@@ -829,8 +827,8 @@ pub fn update_category(conn: &Connection, id: i64, name: &str, kind: &str, is_in
     }
     if name_exists(conn, kind, &name, id)? { bail!("Такая категория уже существует") }
     conn.execute(
-        "UPDATE categories SET name = ?1, type = ?2, is_interest = ?3, is_tax = ?4 WHERE id = ?5",
-        params![name, kind, is_interest as i64, is_tax as i64, id],
+        "UPDATE categories SET name = ?1, type = ?2 WHERE id = ?3",
+        params![name, kind, id],
     )?;
     Ok(())
 }
@@ -1578,10 +1576,10 @@ mod tests {
     #[test]
     fn categories_and_operations() {
         let c = conn();
-        let food = add_category(&c, "Еда", "expense", false, false).unwrap();
-        let sal = add_category(&c, "Зарплата", "income", false, false).unwrap();
-        assert!(add_category(&c, "еда", "expense", false, false).is_err()); // дубль без учёта регистра
-        add_category(&c, "Еда", "income", false, false).unwrap(); // другой тип — можно
+        let food = add_category(&c, "Еда", "expense").unwrap();
+        let sal = add_category(&c, "Зарплата", "income").unwrap();
+        assert!(add_category(&c, "еда", "expense").is_err()); // дубль без учёта регистра
+        add_category(&c, "Еда", "income").unwrap(); // другой тип — можно
 
         add_operation(&c, "2026-11-01", "expense", "KZT", 5_000_00, Some(food), Some("  обед ")).unwrap();
         let op2 = add_operation(&c, "2026-11-02", "income", "USD", 100_00, Some(sal), None).unwrap();
@@ -1593,8 +1591,8 @@ mod tests {
         let err = delete_category(&c, food).unwrap_err().to_string();
         assert!(err.contains("привязана") || err.contains("привязано"), "{err}");
         // смена типа категории с операциями запрещена
-        assert!(update_category(&c, food, "Еда", "income", false, false).is_err());
-        update_category(&c, food, "Питание", "expense", true, false).unwrap();
+        assert!(update_category(&c, food, "Еда", "income").is_err());
+        update_category(&c, food, "Питание", "expense").unwrap();
 
         // фильтры
         assert_eq!(list_operations(&c, None, None, None, None).unwrap().len(), 2);
@@ -1619,7 +1617,7 @@ mod tests {
     #[test]
     fn rules_generate_only_past_and_catch_up() {
         let c = conn();
-        let sal = add_category(&c, "Зарплата", "income", false, false).unwrap();
+        let sal = add_category(&c, "Зарплата", "income").unwrap();
 
         // ежемесячно, 30 повторов, якорь 2025-01-31; «сегодня» — начало апреля 2025:
         // создаются только прошедшие даты (январь/февраль/март), апрель — ещё нет
@@ -1677,7 +1675,7 @@ mod tests {
     #[test]
     fn edit_rule_revives_finished_schedule() {
         let c = conn();
-        let sal = add_category(&c, "Зарплата", "income", false, false).unwrap();
+        let sal = add_category(&c, "Зарплата", "income").unwrap();
 
         // было с лимитом 3, якорь 2026-01-10, «сегодня» июнь → январь/февраль/март созданы, завершено
         let (id, made) = create_rule(&c, "2026-01-10", "income", "KZT", 300_00, Some(sal), Some("зп"), "monthly", Some(3), None, None, None, "2026-06-01").unwrap();
