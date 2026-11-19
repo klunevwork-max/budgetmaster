@@ -29,6 +29,21 @@ function prevMonthStart(): string {
   return `${y}-${String(m).padStart(2, "0")}-01`;
 }
 
+/** Дней от сегодня до даты ISO (UTC-арифметика, без часовых поясов). */
+function daysTo(iso: string): number {
+  const [y, m, d] = iso.split("-").map(Number);
+  const t = today().split("-").map(Number);
+  return Math.round((Date.UTC(y, m - 1, d) - Date.UTC(t[0], t[1] - 1, t[2])) / 86400000);
+}
+
+function dueLabel(iso: string): string {
+  const n = daysTo(iso);
+  if (n === 0) return "сегодня";
+  if (n === 1) return "завтра";
+  if (n > 1) return `через ${n} дн.`;
+  return `${-n} дн. назад`;
+}
+
 const input = { padding: "6px 10px", borderRadius: 6, border: "1px solid #4b5563", background: "#1f2937", color: "#f3f4f6", fontSize: 14 };
 const label = { fontSize: 12, color: "#9ca3af", display: "flex", flexDirection: "column" as const, gap: 4 };
 const btnPrimary = { padding: "6px 14px", borderRadius: 6, border: "none", background: "#2563eb", color: "#fff", cursor: "pointer", fontSize: 14 };
@@ -50,6 +65,9 @@ export function OperationsTab({ hide }: { hide: boolean }) {
   // фильтры: по умолчанию — движения с начала предыдущего месяца по сегодня
   const [fFrom, setFFrom] = useState(prevMonthStart);
   const [fTo, setFTo] = useState(today());
+  // блок расписаний: свёрнут по умолчанию, выбор сохраняется между запусками
+  const [rulesOpen, setRulesOpen] = useState(() => localStorage.getItem("ops.rulesOpen") === "1");
+  const [showOldRules, setShowOldRules] = useState(false);
   const [fType, setFType] = useState("");
   const [fCat, setFCat] = useState("");
 
@@ -294,15 +312,40 @@ export function OperationsTab({ hide }: { hide: boolean }) {
         </div>
       )}
 
-      {rules.length > 0 && (
+      {rules.length > 0 && (() => {
+        const active = rules.filter((r) => r.next_due).sort((a, b) => a.next_due!.localeCompare(b.next_due!));
+        const done = rules.filter((r) => !r.next_due).sort((a, b) => b.date.localeCompare(a.date));
+        const shown = showOldRules ? [...active, ...done] : active;
+        const soonest = active[0];
+        const name = (r: OpRule) => r.category_name ?? (r.type === "income" ? "доход" : "расход");
+        return (
         <div style={card}>
-          <h3 style={{ margin: "0 0 12px 0", fontSize: 16 }}>Расписания</h3>
-          <div style={{ display: "grid", gap: 8 }}>
-            {rules.map((r) => (
-              <div key={r.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, padding: "8px 12px", background: "#0b1220", border: "1px solid #1f2937", borderRadius: 8, fontSize: 13, flexWrap: "wrap" }}>
+          <div
+            style={{ display: "flex", alignItems: "center", gap: 10, cursor: "pointer", userSelect: "none" }}
+            onClick={() => setRulesOpen((v) => { localStorage.setItem("ops.rulesOpen", v ? "0" : "1"); return !v; })}
+          >
+            <span style={{ color: "#6b7280", fontSize: 10, transition: "transform .12s", transform: rulesOpen ? "rotate(90deg)" : "none" }}>▶</span>
+            <h3 style={{ margin: 0, fontSize: 16 }}>Расписания <span style={{ color: "#6b7280", fontSize: 12, fontWeight: 400 }}>{active.length}{done.length ? ` + ${done.length} заверш.` : ""}</span></h3>
+            {!rulesOpen && soonest && (
+              <span style={{ fontSize: 12, color: "#6b7280" }}>ближайшее: {soonest.next_due} ({dueLabel(soonest.next_due!)}) — {name(soonest)}</span>
+            )}
+            {rulesOpen && done.length > 0 && (
+              <label style={{ marginLeft: "auto", display: "flex", gap: 6, alignItems: "center", fontSize: 12, color: "#9ca3af", cursor: "pointer" }}
+                     onClick={(e) => e.stopPropagation()}>
+                <input type="checkbox" checked={showOldRules} onChange={(e) => setShowOldRules(e.target.checked)} style={{ accentColor: "#2563eb" }} />
+                показать завершённые
+              </label>
+            )}
+          </div>
+          {rulesOpen && (
+            <>
+          <div style={{ display: "grid", gap: 8, marginTop: 12 }}>
+            {shown.length === 0 && <div style={{ color: "#6b7280", fontSize: 13 }}>Активных расписаний нет — включите завершённые, чтобы посмотреть историю.</div>}
+            {shown.map((r) => (
+              <div key={r.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, padding: "8px 12px", background: "#0b1220", border: "1px solid #1f2937", borderRadius: 8, fontSize: 13, flexWrap: "wrap", opacity: r.next_due ? 1 : 0.5 }}>
                 <span style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                   <span style={badge}>🔁 {RECURRENCE_LABEL[r.recurrence]}</span>
-                  <span>{r.category_name ?? (r.type === "income" ? "доход" : "расход")}{r.comment ? ` · ${r.comment}` : ""}</span>
+                  <span>{name(r)}{r.comment ? ` · ${r.comment}` : ""}</span>
                   <span style={{ color: "#9ca3af" }}>
                     с {r.date}{r.recurrence_end ? ` до ${r.recurrence_end}` : ""} • {whole(r.amount)} {r.currency}
                     {r.to_currency ? <> → <b style={{ color: "#fbbf24" }}>{r.to_currency}</b> {r.rate ? `по курсу ${r.rate}` : "по курсу НБРК на дату"}</> : null}
@@ -310,7 +353,7 @@ export function OperationsTab({ hide }: { hide: boolean }) {
                 </span>
                 <span style={{ display: "flex", gap: 10, alignItems: "center" }}>
                   <span style={{ fontSize: 12, color: r.next_due ? "#9ca3af" : "#6b7280" }}>
-                    {r.done_count}{r.recurrence_count ? `/${r.recurrence_count}` : ""} {r.next_due ? <>• далее {r.next_due}</> : "• завершено"}
+                    {r.done_count}{r.recurrence_count ? `/${r.recurrence_count}` : ""} {r.next_due ? <>• далее {r.next_due} ({dueLabel(r.next_due)})</> : "• завершено"}
                   </span>
                   <button style={btnSecondary} onClick={() => startEditRule(r)}>Изменить</button>
                   <DeleteButton text="Удалить расписание" onConfirm={() => { void act(() => invoke("delete_rule", { id: r.id })); }} />
@@ -319,8 +362,11 @@ export function OperationsTab({ hide }: { hide: boolean }) {
             ))}
           </div>
           <p style={{ fontSize: 11, color: "#6b7280", margin: "10px 0 0 0" }}>Удаление расписания убирает и все созданные им проводки.</p>
+            </>
+          )}
         </div>
-      )}
+        );
+      })()}
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: 12, alignItems: "end", background: "#111827", border: "1px solid #374151", borderRadius: 12, padding: 16, marginBottom: 16 }}>
         <label style={label}>С даты
