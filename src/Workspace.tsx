@@ -392,7 +392,7 @@ export default function Main({
       {tab === "rates" && <RatesTab />}
       {tab === "matrix_input" && <SnapshotsMatrixTab hide={hide} />}
 
-      {tab === "cashflow" && <CashFlowTab />}
+      {tab === "cashflow" && <CashFlowTab hide={hide} />}
       {tab === "loans" && <LoansTab />}
       {tab === "deposits" && <DepositsTab />}
     </div>

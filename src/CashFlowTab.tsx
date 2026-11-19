@@ -1,98 +1,130 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { today } from "./ui";
+import { listen } from "@tauri-apps/api/event";
+import { Amt, today } from "./ui";
 
-const fmt = (v: number) => Math.round(v).toLocaleString("ru-RU", { maximumFractionDigits: 0 });
+type CfItem = {
+  src: string; name: string; schedule: string; currency: string;
+  native: string; monthly_minor: number; monthly: string;
+};
+type CashFlow = {
+  as_of: string;
+  incomes: CfItem[]; passive: CfItem[]; expenses: CfItem[];
+  income_total: string; passive_total: string; expense_total: string; net: string;
+  warnings: string[];
+};
 
-interface LoanState {
-  loan_id: number;
-  monthly_payment_minor: number;
-  remaining_principal_minor: number;
-  interest_portion_minor: number;
-  principal_portion_minor: number;
+const card = { background: "#111827", border: "1px solid #374151", borderRadius: 12, padding: 20 };
+const kpi = { background: "#1f2937", border: "1px solid #374151", borderRadius: 12, padding: "16px 20px" };
+const kpiLabel = { fontSize: 12, color: "#9ca3af", textTransform: "uppercase" as const, fontWeight: 700, letterSpacing: ".4px", marginBottom: 6 };
+const kpiValue = { fontSize: 24, fontWeight: 700, fontVariantNumeric: "tabular-nums" as const };
+const rowName = { color: "#e5e7eb" };
+const rowMeta = { color: "#6b7280", fontSize: 12, marginTop: 2 };
+const rowSum = { fontVariantNumeric: "tabular-nums" as const, whiteSpace: "nowrap" as const, fontWeight: 600 };
+const SRC_BADGE: Record<string, { text: string; bg: string; fg: string }> = {
+  rule: { text: "расписание", bg: "#1e3a8a", fg: "#bfdbfe" },
+  deposit: { text: "вклад", bg: "#14532d", fg: "#bbf7d0" },
+  loan: { text: "кредит", bg: "#7f1d1d", fg: "#fecaca" },
+};
+
+function ItemRow({ i, hide }: { i: CfItem; hide: boolean }) {
+  const b = SRC_BADGE[i.src] ?? { text: i.src, bg: "#374151", fg: "#e5e7eb" };
+  const foreign = i.currency !== "KZT";
+  return (
+    <div style={{ display: "flex", justifyContent: "space-between", gap: 16, padding: "8px 0", borderBottom: "1px solid #1f2937", alignItems: "baseline" }}>
+      <div>
+        <span style={rowName}>{i.name}</span>{" "}
+        <span style={{ background: b.bg, color: b.fg, padding: "1px 8px", borderRadius: 6, fontSize: 11, whiteSpace: "nowrap" }}>{b.text}</span>
+        <div style={rowMeta}>{i.schedule}</div>
+      </div>
+      <div style={{ textAlign: "right" }}>
+        <div style={rowSum}><Amt a={i.monthly} hide={hide} /> ₸</div>
+        {foreign && <div style={rowMeta}>≈ {hide ? "•••" : i.native} {i.currency}</div>}
+      </div>
+    </div>
+  );
 }
 
-export function CashFlowTab() {
-  const [loanStates, setLoanStates] = useState<LoanState[]>([]);
-  
-  // Тестовые или загружаемые данные активных / пассивных доходов и расходов
-  const salary = 750000; // Активный доход
-  const livingExpenses = 250000; // Бытовые расходы
-  const educationExpenses = 60000; // Оплата учебы
+export function CashFlowTab({ hide }: { hide: boolean }) {
+  const [cf, setCf] = useState<CashFlow | null>(null);
+  const [msg, setMsg] = useState("");
 
-  useEffect(() => {
-    // Загружаем состояние кредитов на текущую дату
-    invoke<LoanState[]>("loan_states", { asOf: today() })
-      .then(setLoanStates)
-      .catch(console.error);
+  const load = useCallback(async () => {
+    try {
+      setCf(await invoke<CashFlow>("cash_flow", { asOf: today() }));
+      setMsg("");
+    } catch (e) { setMsg(String(e)); }
   }, []);
 
-  // Суммарный ежемесячный платеж по кредитам/ипотеке
-  const totalLoanPayments = loanStates.reduce(
-    (acc, s) => acc + s.monthly_payment_minor / 100, 
-    0
-  );
+  useEffect(() => {
+    load().catch((e) => setMsg(String(e)));
+    let t: number | undefined;
+    const un = listen("rates-updated", () => { clearTimeout(t); t = window.setTimeout(() => load(), 500); });
+    return () => { clearTimeout(t); un.then((f) => f()); };
+  }, [load]);
 
-  const totalIncome = salary; // + пассивные от депозитов
-  const totalExpense = livingExpenses + educationExpenses + totalLoanPayments;
-  const netCashFlow = totalIncome - totalExpense;
+  const totalCls = (v: string) => (v.trim().startsWith("-") ? "#f87171" : "#4ade80");
 
   return (
-    <div style={{ padding: "24px", color: "#e5e7eb", fontFamily: "sans-serif" }}>
-      <h2 style={{ fontSize: "24px", fontWeight: "bold", marginBottom: "20px" }}>
-        📊 Денежный поток (Cash Flow)
-      </h2>
-
-      {/* Верхняя сводная плашка */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "16px", marginBottom: "24px" }}>
-        <div style={{ background: "#1f2937", padding: "16px", borderRadius: "8px" }}>
-          <div style={{ fontSize: "14px", color: "#9ca3af" }}>Общий приход</div>
-          <div style={{ fontSize: "22px", fontWeight: "bold", color: "#16a34a" }}>{fmt(totalIncome)} ₸</div>
-        </div>
-        <div style={{ background: "#1f2937", padding: "16px", borderRadius: "8px" }}>
-          <div style={{ fontSize: "14px", color: "#9ca3af" }}>Общий расход</div>
-          <div style={{ fontSize: "22px", fontWeight: "bold", color: "#dc2626" }}>{fmt(totalExpense)} ₸</div>
-        </div>
-        <div style={{ background: "#1f2937", padding: "16px", borderRadius: "8px" }}>
-          <div style={{ fontSize: "14px", color: "#9ca3af" }}>Чистый поток</div>
-          <div style={{ fontSize: "22px", fontWeight: "bold", color: netCashFlow >= 0 ? "#16a34a" : "#dc2626" }}>
-            {fmt(netCashFlow)} ₸
-          </div>
-        </div>
+    <div style={{ padding: 24, color: "#e5e7eb" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+        <h2 style={{ fontSize: 24, fontWeight: "bold", margin: 0 }}>📊 Денежный поток</h2>
+        <button onClick={() => load()} style={{ padding: "6px 12px", borderRadius: 6, border: "1px solid #4b5563", background: "transparent", color: "#e5e7eb", cursor: "pointer" }}>Обновить</button>
       </div>
-
-      {/* Две колонки: Доходы / Расходы */}
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "24px" }}>
-        {/* Левая колонка: Доходы */}
-        <div style={{ background: "#111827", padding: "20px", borderRadius: "12px", border: "1px solid #374151" }}>
-          <h3 style={{ fontSize: "18px", color: "#16a34a", marginBottom: "16px" }}>🟢 Доходы (Income)</h3>
-          <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "12px" }}>
-            <span>Основная зарплата</span>
-            <span>{fmt(salary)} ₸</span>
-          </div>
-          <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "12px", color: "#9ca3af" }}>
-            <span>Пассивный доход (депозиты)</span>
-            <span>Авто-расчет</span>
-          </div>
+      <p style={{ fontSize: 12, color: "#6b7280", marginTop: 0, marginBottom: 16 }}>
+        Месячный план: активные расписания регулярных операций, ожидаемые начисления по вкладам (горизонт 12 мес.) и обязательные платежи по кредитам. Иностранные валюты пересчитаны в тенге по курсу НБРК на сегодня.
+      </p>
+      {msg && <div style={{ background: "#7f1d1d", color: "#fecaca", padding: 12, borderRadius: 8, marginBottom: 16 }}>{msg}</div>}
+      {cf && cf.warnings.length > 0 && (
+        <div style={{ background: "#453a10", border: "1px solid #854d0e", color: "#fde68a", padding: "10px 14px", borderRadius: 8, marginBottom: 16, fontSize: 13 }}>
+          {cf.warnings.map((w, i) => <div key={i}>⚠ {w}</div>)}
         </div>
+      )}
 
-        {/* Правая колонка: Расходы */}
-        <div style={{ background: "#111827", padding: "20px", borderRadius: "12px", border: "1px solid #374151" }}>
-          <h3 style={{ fontSize: "18px", color: "#dc2626", marginBottom: "16px" }}>🔴 Расходы и обязательства</h3>
-          <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "12px" }}>
-            <span>Жизненные расходы</span>
-            <span>{fmt(livingExpenses)} ₸</span>
+      {cf && (
+        <>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(180px, 1fr))", gap: 16, marginBottom: 24 }}>
+            <div style={kpi}>
+              <div style={kpiLabel}>Приход</div>
+              <div style={{ ...kpiValue, color: "#4ade80" }}><Amt a={cf.income_total} hide={hide} /> ₸</div>
+            </div>
+            <div style={kpi}>
+              <div style={kpiLabel}>Пассивный доход</div>
+              <div style={{ ...kpiValue, color: "#60a5fa" }}><Amt a={cf.passive_total} hide={hide} /> ₸</div>
+            </div>
+            <div style={kpi}>
+              <div style={kpiLabel}>Расход</div>
+              <div style={{ ...kpiValue, color: "#f87171" }}><Amt a={cf.expense_total} hide={hide} /> ₸</div>
+            </div>
+            <div style={kpi}>
+              <div style={kpiLabel}>Чистый поток</div>
+              <div style={{ ...kpiValue, color: hide ? "#e5e7eb" : totalCls(cf.net) }}>{hide ? "•••• ₸" : <><Amt a={cf.net} hide={false} /> ₸</>}</div>
+            </div>
           </div>
-          <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "12px" }}>
-            <span>Оплата учебы</span>
-            <span>{fmt(educationExpenses)} ₸</span>
+
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 24 }}>
+            <div>
+              <div style={card}>
+                <h3 style={{ fontSize: 16, color: "#4ade80", margin: "0 0 8px" }}>Доходы</h3>
+                {cf.incomes.length === 0 && <div style={{ color: "#6b7280", fontSize: 13, padding: "8px 0" }}>Нет активных расписаний прихода</div>}
+                {cf.incomes.map((i, k) => <ItemRow key={k} i={i} hide={hide} />)}
+              </div>
+              <div style={{ ...card, marginTop: 16 }}>
+                <h3 style={{ fontSize: 16, color: "#60a5fa", margin: "0 0 8px" }}>Пассивный доход (вклады)</h3>
+                {cf.passive.length === 0 && <div style={{ color: "#6b7280", fontSize: 13, padding: "8px 0" }}>Нет открытых вкладов с начислениями</div>}
+                {cf.passive.map((i, k) => <ItemRow key={k} i={i} hide={hide} />)}
+              </div>
+            </div>
+            <div>
+              <div style={card}>
+                <h3 style={{ fontSize: 16, color: "#f87171", margin: "0 0 8px" }}>Расходы и обязательства</h3>
+                {cf.expenses.length === 0 && <div style={{ color: "#6b7280", fontSize: 13, padding: "8px 0" }}>Нет активных расписаний расхода и кредитов</div>}
+                {cf.expenses.map((i, k) => <ItemRow key={k} i={i} hide={hide} />)}
+              </div>
+            </div>
           </div>
-          <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "12px", borderTop: "1px solid #374151", paddingTop: "12px" }}>
-            <span>Платежи по кредитам / ипотеке</span>
-            <span style={{ color: "#f87171" }}>{fmt(totalLoanPayments)} ₸</span>
-          </div>
-        </div>
-      </div>
+        </>
+      )}
     </div>
   );
 }

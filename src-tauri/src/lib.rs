@@ -1,4 +1,5 @@
 mod loans;
+mod cashflow;
 mod deposits;
 mod accounts;
 mod commands_data;
@@ -239,7 +240,8 @@ pub fn run() {
             deposits::add_topup,
             deposits::delete_topup,
             deposits::deposit_states,
-            deposits::deposit_schedule
+            deposits::deposit_schedule,
+            cashflow::cash_flow
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
