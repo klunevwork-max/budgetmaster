@@ -52,6 +52,7 @@ export function BalancesNewTab({ hide }: { hide: boolean }) {
   const [hideZero, setHideZero] = useState(true);
   const [group, setGroup] = useState("region_currency");
   const [data, setData] = useState<Balances>({ rows: [], groups: [], grand_kzt: null, rates: [], missing_rates: [] });
+  const [regions, setRegions] = useState<{ code: string; name: string }[]>([]);
   const [_rep, setRep] = useState<Refresh | null>(null);
   const [_tick, setTick] = useState(0);
   const [msg, setMsg] = useState("");
@@ -84,6 +85,9 @@ export function BalancesNewTab({ hide }: { hide: boolean }) {
     })
       .then((res) => { if (!cancelled) setData(res); })
       .catch((e) => { if (!cancelled) setMsg(String(e)); });
+    invoke<{ code: string; name: string }[]>("list_regions")
+      .then((rs) => { if (!cancelled) setRegions(rs); })
+      .catch(() => {});
     return () => { cancelled = true; };
   }, [asOf, ownerId, region, hideZero, group, _tick]);
 
@@ -112,8 +116,9 @@ export function BalancesNewTab({ hide }: { hide: boolean }) {
           <label style={{ display: "block", fontSize: 12, color: "#6b7280", marginBottom: 4 }}>Регион</label>
           <select value={region} onChange={(e) => setRegion(e.target.value)} style={{ padding: "6px 10px", borderRadius: 6, border: "1px solid #d1d5db", background: "#f9fafb" }}>
             <option value="">Все регионы</option>
-            <option value="KZ">Казахстан</option>
-            <option value="GE">Грузия</option>
+            {regions.map((r) => <option key={r.code} value={r.code}>{r.name}</option>)}
+            {/* выбранный регион мог исчезнуть из данных — держим его в списке, чтобы фильтр не сбрасывался молча */}
+            {region && !regions.some((r) => r.code === region) && <option value={region}>{region}</option>}
           </select>
         </div>
         <div style={{ display: "flex", alignItems: "center", paddingTop: 18 }}>

@@ -44,9 +44,9 @@ export default function ReportNewTab({ hide }: { hide: boolean }) {
   const [end, setEnd] = useState(today());
   const [auto, setAuto] = useState(true);
   const [start, setStart] = useState("");
-  const [rc, setRc] = useState("KZT");
-  const [noTax, setNoTax] = useState(false);
-  const [noRes, setNoRes] = useState(false);
+  const [rc, setRc] = useState("RUB");
+  const [noTax, setNoTax] = useState(true);
+  const [noRes, setNoRes] = useState(true);
   const [mode, setMode] = useState<Mode>("both");
   const [rep, setRep] = useState<Report | null>(null);
   const [loading, setLoading] = useState(false);

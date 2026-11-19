@@ -152,6 +152,28 @@ fn region_name(r: &str) -> &'static str {
     }
 }
 
+#[derive(Serialize)]
+pub struct Region {
+    pub code: String,
+    pub name: String,
+}
+
+/// Регионы в использовании: те, по которым заведены строки баланса.
+/// Для наполнения списка фильтра, а не захардкоженного перечня.
+pub fn list_regions(conn: &Connection) -> Result<Vec<Region>> {
+    let mut st = conn.prepare("SELECT DISTINCT region FROM balance_lines ORDER BY region")?;
+    let codes = st
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(codes
+        .into_iter()
+        .map(|code| Region {
+            name: if region_name(&code) == "—" { code.clone() } else { region_name(&code).to_string() },
+            code,
+        })
+        .collect())
+}
+
 fn check_owner(conn: &Connection, owner_id: i64) -> Result<()> {
     let n: i64 = conn.query_row("SELECT count(*) FROM owners WHERE id = ?1", params![owner_id], |r| r.get(0))?;
     if n == 0 { bail!("Владелец не найден") }
@@ -1334,6 +1356,18 @@ mod tests {
     /// add_line с нейтральными значениями депозитных полей (обычный счёт, без налогов).
     fn plain_line(conn: &Connection, owner_id: i64, region: &str, kind: &str, bank_id: Option<i64>, name: &str, currency: &str) -> Result<i64> {
         add_line(conn, owner_id, region, kind, bank_id, name, currency, false, 0, false, None, None, "monthly")
+    }
+
+    #[test]
+    fn regions_come_from_lines() {
+        let c = conn();
+        let me = add_owner(&c, "Костя").unwrap();
+        assert_eq!(list_regions(&c).unwrap().len(), 0); // пока нет строк — список пуст
+        plain_line(&c, me, "KZ", "cash", None, "Нал", "KZT").unwrap();
+        plain_line(&c, me, "RU", "cash", None, "Нал", "RUB").unwrap();
+        let rs = list_regions(&c).unwrap();
+        assert_eq!(rs.iter().map(|r| (r.code.as_str(), r.name.as_str())).collect::<Vec<_>>(),
+            vec![("KZ", "Казахстан"), ("RU", "Россия")]);
     }
 
     #[test]

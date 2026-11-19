@@ -189,6 +189,7 @@ pub fn run() {
             commands_rates::fetch_rates_range,
             commands_report::build_report,
             commands_data::list_owners,
+            commands_data::list_regions,
             commands_data::add_owner,
             commands_data::rename_owner,
             commands_data::delete_owner,

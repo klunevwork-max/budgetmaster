@@ -22,6 +22,12 @@ pub async fn list_owners(state: State<'_, AppState>) -> Result<Vec<data::Owner>,
     with_conn(&state, |c| data::list_owners(c))
 }
 
+/// Регионы, встречающиеся в строках баланса, — наполнять список фильтра, а не хардкод
+#[tauri::command]
+pub async fn list_regions(state: State<'_, AppState>) -> Result<Vec<data::Region>, String> {
+    with_conn(&state, |c| data::list_regions(c))
+}
+
 #[tauri::command]
 pub async fn add_owner(state: State<'_, AppState>, name: String) -> Result<i64, String> {
     with_conn(&state, |c| data::add_owner(c, &name))
