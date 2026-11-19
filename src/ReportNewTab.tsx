@@ -4,7 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { Amt, DateText, cell, cellR, today } from "./ui";
 
 type Cur = { currency: string; start: string; end: string; delta: string };
-type RevalRow = { currency: string; bal_start: string; rate_start: string | null; rate_end: string | null; rate_delta: string | null; effect: string | null };
+type RevalRow = { currency: string; rate_pair: string; bal_start: string; rate_start: string | null; rate_end: string | null; rate_delta: string | null; effect: string | null };
 type Movement = { date: string; kind: string; currency: string; amount: string; label: string | null; comment: string | null };
 type Flow = { currency: string; income: string; expense: string; deposit: string; loan: string; income_rc: string | null; expense_rc: string | null; deposit_rc: string | null; loan_rc: string | null; net_rc: string | null };
 type RateU = { kind: string; currency: string; rate: string; source_date: string; source: string; gap_days: number };
@@ -315,7 +315,7 @@ export default function ReportNewTab({ hide }: { hide: boolean }) {
                       <tr style={{ color: "#6b7280" }}>
                         <th style={{ ...cell, padding: "8px 8px 8px 0" }}>Валюта</th>
                         <th style={{ ...cellR, padding: "8px 8px 8px 0" }}>Остаток</th>
-                        <th style={{ ...cellR, padding: "8px 8px 8px 0" }}>Курс → </th>
+                        <th style={{ ...cellR, padding: "8px 8px 8px 0" }} title="Курс НБРК в тенге за 1 единицу на начало → конец периода">Курс НБРК → </th>
                         <th style={{ ...cellR, padding: "8px 8px 8px 0" }}>Δ курса</th>
                         <th style={{ ...cellR, padding: "8px 0" }}>Переоценка</th>
                       </tr>
@@ -323,7 +323,10 @@ export default function ReportNewTab({ hide }: { hide: boolean }) {
                     <tbody>
                       {rep.reval_rows.map((r) => (
                         <tr key={r.currency}>
-                          <td style={{ ...cell, padding: "8px 8px 8px 0", fontWeight: 550 }}>{r.currency}</td>
+                          <td style={{ ...cell, padding: "8px 8px 8px 0", fontWeight: 550 }}>
+                            {r.currency}
+                            <div style={{ fontSize: 10, color: "#9ca3af", fontWeight: 400 }}>{r.rate_pair}</div>
+                          </td>
                           <td style={{ ...cellR, padding: "8px 8px 8px 0" }}>{val(r.bal_start)}</td>
                           <td style={{ ...cellR, padding: "8px 8px 8px 0", color: "#6b7280" }}>
                             {r.rate_start ?? "—"} → {r.rate_end ?? "—"}
@@ -335,7 +338,7 @@ export default function ReportNewTab({ hide }: { hide: boolean }) {
                     </tbody>
                   </table>
                 )}
-                <div style={{ fontSize: 11, color: "#9ca3af", marginTop: 8 }}>Курсы — в {rcCur} за 1 единицу валюты, на границы периода.</div>
+                <div style={{ fontSize: 11, color: "#9ca3af", marginTop: 8 }}>Курсы — НБРК в тенге за 1 единицу, как заданы; для строк KZT — курс {rcCur}/KZT (растёт рубль — тенге в рублях дешевеет). Эффект пересчёта — в {rcCur}, на границы периода.</div>
               </div>
             </div>
 

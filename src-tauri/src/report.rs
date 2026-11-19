@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use crate::data::CURRENCIES;
 use crate::dates::validate_date;
 use crate::money::{div_round_half_even, format_grouped};
-use crate::rates::{self, Rate, SCALE};
+use crate::rates::{self, Rate};
 
 /// «Валютный резерв» — как на экране балансов: USD и EUR вне основных активов.
 pub const RESERVES: [&str; 2] = ["USD", "EUR"];
@@ -54,11 +54,14 @@ pub struct ReportRate {
     pub gap_days: i64,
 }
 
-/// Строка таблицы переоценки: остаток на начало, кросс-курсы к валюте отчёта на начало/конец,
-/// дельта курса и эффект в валюте отчёта.
+/// Строка таблицы переоценки: остаток на начало, курсы НБРК в тенге на границы периода
+/// (в том виде, в каком заданы; для строк KZT — курс валюты отчёта к тенге), дельта этих
+/// курсов и эффект пересчёта в валюте отчёта.
 #[derive(Serialize)]
 pub struct RevalRow {
     pub currency: String,
+    /// пара отображаемого курса, напр. "USD/KZT" или "RUB/KZT" для строки тенге
+    pub rate_pair: String,
     pub bal_start: String,
     pub rate_start: Option<String>,
     pub rate_end: Option<String>,
@@ -139,6 +142,11 @@ fn fmt_signed(rs: i64) -> String {
 
 fn fmt_minor(v: i128) -> Result<String> {
     Ok(format_grouped(i64::try_from(v).map_err(|_| anyhow!("Переполнение суммы"))?))
+}
+
+/// Курс для показа — биржевой, в тенге за 1 единицу; для тенге-строки — курс валюты отчёта.
+fn shown_cur<'c>(cur: &'c str, rc: &'c str) -> &'c str {
+    if cur == "KZT" { rc } else { cur }
 }
 
 fn report_rate(kind: &str, cur: &str, r: &Rate, as_of: &str) -> ReportRate {
@@ -372,21 +380,6 @@ impl<'a> RateBook<'a> {
             _ => None,
         })
     }
-
-    /// Кросс-курс: сколько `rc` стоит 1 единица `cur` (×1e6).
-    fn cross(&mut self, cur: &str, rc: &str, date: &str) -> Result<Option<i64>> {
-        if cur == rc {
-            return Ok(Some(SCALE));
-        }
-        let a = self.get(cur, date)?;
-        let b = self.get(rc, date)?;
-        Ok(match (a, b) {
-            (Some(a), Some(b)) => i64::try_from(
-                div_round_half_even(a.rate_scaled as i128 * SCALE as i128, b.rate_scaled as i128),
-            ).ok(),
-            _ => None,
-        })
-    }
 }
 
 /// Начисления по вкладам (таблица deposits), попавшие в период (start; end].
@@ -466,8 +459,9 @@ pub fn build(conn: &Connection, p: &Period, opts: &ReportOpts) -> Result<Report>
     let (mut ok_with, mut ok_no) = (true, true);
     let mut used: Vec<ReportRate> = Vec::new();
     let mut rows: Vec<ReportCurrency> = Vec::new();
-    // для таблицы переоценки: остаток на начало и кросс-курсы на границы периода
+    // для таблицы переоценки: остаток на начало и отображаемые курсы НБРК на границы периода
     let mut reval: HashMap<String, (i64, Option<i64>, Option<i64>)> = HashMap::new();
+    let pair_of = |cur: &str| format!("{}/KZT", shown_cur(cur, rc));
 
     for cur in &currencies {
         let bs = bal_start.get(cur).copied().unwrap_or(0);
@@ -486,7 +480,7 @@ pub fn build(conn: &Connection, p: &Period, opts: &ReportOpts) -> Result<Report>
                 Some(v) => {
                     with_end += v as i128;
                     no_reval += book.value_in(delta, cur, rc, &p.end)?.unwrap_or(0) as i128;
-                    cx.2 = book.cross(cur, rc, &p.end)?;
+                    cx.2 = book.get(shown_cur(cur, rc), &p.end)?.map(|r| r.rate_scaled);
                 }
                 None => {
                     ok_with = false;
@@ -504,7 +498,7 @@ pub fn build(conn: &Connection, p: &Period, opts: &ReportOpts) -> Result<Report>
             match book.value_in(bs, cur, rc, &p.start)? {
                 Some(v) => {
                     with_start += v as i128;
-                    cx.1 = book.cross(cur, rc, &p.start)?;
+                    cx.1 = book.get(shown_cur(cur, rc), &p.start)?.map(|r| r.rate_scaled);
                 }
                 None => {
                     ok_with = false;
@@ -537,6 +531,7 @@ pub fn build(conn: &Connection, p: &Period, opts: &ReportOpts) -> Result<Report>
             _ => {
                 reval_rows.push(RevalRow {
                     currency: cur.clone(),
+                    rate_pair: pair_of(cur),
                     bal_start: format_grouped(*bs),
                     rate_start: None,
                     rate_end: None,
@@ -555,6 +550,7 @@ pub fn build(conn: &Connection, p: &Period, opts: &ReportOpts) -> Result<Report>
         };
         reval_rows.push(RevalRow {
             currency: cur.clone(),
+            rate_pair: pair_of(cur),
             bal_start: format_grouped(*bs),
             rate_start: Some(fmt_rate(rs)),
             rate_end: Some(fmt_rate(re)),
@@ -650,7 +646,6 @@ pub fn build(conn: &Connection, p: &Period, opts: &ReportOpts) -> Result<Report>
     // платежи по кредитам — денежный отток: платежи по графику (дата прошла — считаем
     // исполненными) и частичные погашения
     let (loan_rows, _) = loan_movements_in_period(conn, &p.start, &p.end, rc)?;
-    let mut loan_total_rc: i128 = 0;
     let mut loan_rc_ok = true;
     for m in loan_rows {
         if opts.no_reserves && RESERVES.contains(&m.currency.as_str()) {
@@ -662,7 +657,6 @@ pub fn build(conn: &Connection, p: &Period, opts: &ReportOpts) -> Result<Report>
         match book.value_in(minor, &m.currency, rc, &m.date)? {
             Some(v) => {
                 e.loan_rc += v as i128;
-                loan_total_rc += v as i128;
             }
             None => {
                 e.rc_ok = false;
@@ -799,7 +793,9 @@ mod tests {
              ('2026-01-10','USD','2026-01-10',480000000,1,'nbrk',0),
              ('2026-02-10','USD','2026-02-10',480000000,1,'nbrk',0),
              ('2026-02-15','USD','2026-02-15',490000000,1,'nbrk',0),
-             ('2026-03-01','USD','2026-03-01',500000000,1,'nbrk',0)",
+             ('2026-03-01','USD','2026-03-01',500000000,1,'nbrk',0),
+             ('2026-01-10','RUB','2026-01-10',4800000,1,'nbrk',0),
+             ('2026-03-01','RUB','2026-03-01',5400000,1,'nbrk',0)",
             [],
         ).unwrap();
         // вклад 365 000 KZT, 12% годовых, капитализация ежемесячно: 15.02 начислено ровно 3 720.00
@@ -820,8 +816,8 @@ mod tests {
         // переоценка: остаток 10 000 USD, курс 480 → 500, эффект +200 000.00
         assert_eq!(rep.reval_rows.len(), 1);
         let r = &rep.reval_rows[0];
-        assert_eq!((r.currency.as_str(), r.rate_start.as_deref(), r.rate_end.as_deref(), r.rate_delta.as_deref()),
-            ("USD", Some("480.00"), Some("500.00"), Some("+20.00")));
+        assert_eq!((r.currency.as_str(), r.rate_pair.as_str(), r.rate_start.as_deref(), r.rate_end.as_deref(), r.rate_delta.as_deref()),
+            ("USD", "USD/KZT", Some("480.00"), Some("500.00"), Some("+20.00")));
         assert_eq!(r.effect.as_deref(), Some(format_grouped(20_000_000).as_str()));
         assert_eq!(rep.reval_effect, r.effect);
         // движение без пересчёта = расходы и доходы по курсу конца периода:
@@ -859,13 +855,27 @@ mod tests {
         assert_eq!(rep3.ops_count, 2);
         assert!(!rep3.currencies.iter().any(|x| x.currency == "USD"));
 
-        // отчёт в USD: KZT переоценивается (курс тенге к доллару упал → эффект отрицательный)
+        // отчёт в USD: KZT переоценивается (курс тенге к доллару упал → эффект отрицательный);
+        // курс показываем биржевой USD/KZT, как задан в НБРК, а не перевёрнутый 1/480
         let rep4 = build(&c, &p, &opts("USD", false, false)).unwrap();
         let kzt = rep4.reval_rows.iter().find(|x| x.currency == "KZT").unwrap();
+        assert_eq!(kzt.rate_pair, "USD/KZT");
+        assert_eq!((kzt.rate_start.as_deref(), kzt.rate_end.as_deref(), kzt.rate_delta.as_deref()),
+            (Some("480.00"), Some("500.00"), Some("+20.00")));
         let eff = kzt.effect.as_deref().unwrap();
         assert!(eff.starts_with('-'), "KZT обесценился к USD: {eff}");
         assert!(!rep4.reval_rows.iter().any(|x| x.currency == "USD"));
         // доход 100 USD в валюте отчёта — без пересчёта
         assert_eq!(rep4.income_total.as_deref(), Some(format_grouped(10_000).as_str()));
+
+        // отчёт в RUB: строку тенге показываем курсом RUB/KZT (4.80 → 5.40), а не 1/курс;
+        // рубль дорожает → тенлевые остатки в рублях дешевеют
+        let rep5 = build(&c, &p, &opts("RUB", false, false)).unwrap();
+        let kz = rep5.reval_rows.iter().find(|x| x.currency == "KZT").unwrap();
+        assert_eq!(kz.rate_pair, "RUB/KZT");
+        assert_eq!((kz.rate_start.as_deref(), kz.rate_end.as_deref(), kz.rate_delta.as_deref()),
+            (Some("4.80"), Some("5.40"), Some("+0.60")));
+        assert!(kz.effect.as_deref().unwrap().starts_with('-'), "тенге к рублю подешевел");
+        assert!(!rep5.reval_rows.iter().any(|x| x.currency == "RUB"));
     }
 }
