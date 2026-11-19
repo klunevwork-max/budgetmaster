@@ -41,7 +41,8 @@ const label = { display: "block", fontSize: 12, color: "#6b7280", marginBottom: 
 const ctl = { padding: "6px 10px", borderRadius: 6, border: "1px solid #d1d5db", background: "#f9fafb", fontSize: 13, color: "#111827" };
 
 export default function ReportNewTab({ hide }: { hide: boolean }) {
-  const [end, setEnd] = useState(today());
+  // дата отчёта по умолчанию — последняя дата заводки (не сегодня): запрос при монтировании
+  const [end, setEnd] = useState("");
   const [auto, setAuto] = useState(true);
   const [start, setStart] = useState("");
   const [rc, setRc] = useState("RUB");
@@ -66,6 +67,12 @@ export default function ReportNewTab({ hide }: { hide: boolean }) {
     } catch (e) { setMsg(String(e)); setRep(null); }
     finally { setLoading(false); }
   }, [end, auto, start, rc, noTax, noRes]);
+
+  useEffect(() => {
+    invoke<string | null>("default_report_date")
+      .then((d) => setEnd(d ?? today()))
+      .catch(() => setEnd(today()));
+  }, []);
 
   useEffect(() => { load().catch((e) => setMsg(String(e))); }, [load]);
   useEffect(() => {

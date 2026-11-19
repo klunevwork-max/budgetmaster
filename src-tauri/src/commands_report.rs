@@ -3,6 +3,14 @@ use tauri::State;
 use crate::{commands_rates, report, AppState};
 use crate::report::ReportOpts;
 
+/// Дата отчёта по умолчанию: последняя дата с заводкой (не черновики). Пустая база — null.
+#[tauri::command]
+pub async fn default_report_date(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    let g = state.session.lock().unwrap();
+    let s = g.as_ref().ok_or_else(|| "Не выполнен вход".to_string())?;
+    report::latest_activity(&s.conn).map_err(|e| e.to_string())
+}
+
 /// Строит отчёт: сначала дозагружает нужные курсы НБРК (если есть сеть), затем считает.
 /// Параметры: валюта итогов и флаги «исключить налоги / валютные резервы».
 #[tauri::command]

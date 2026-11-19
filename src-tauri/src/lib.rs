@@ -188,6 +188,7 @@ pub fn run() {
             commands_rates::refresh_rates,
             commands_rates::fetch_rates_range,
             commands_report::build_report,
+            commands_report::default_report_date,
             commands_data::list_owners,
             commands_data::list_regions,
             commands_data::add_owner,

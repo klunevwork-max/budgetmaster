@@ -172,6 +172,22 @@ pub fn resolve_period(conn: &Connection, end: &str, start: Option<&str>) -> Resu
     }
 }
 
+/// Последняя дата, по которой хоть что-то заведено (не черновики): фиксации
+/// балансов, операции, платежи по кредитам, пополнения вкладов. Дата отчёта по умолчанию.
+pub fn latest_activity(conn: &Connection) -> Result<Option<String>> {
+    let d: Option<String> = conn.query_row(
+        "SELECT max(date) FROM (
+            SELECT date FROM balance_snapshots WHERE is_draft = 0
+            UNION ALL SELECT date FROM operations
+            UNION ALL SELECT date FROM loan_payments
+            UNION ALL SELECT date FROM deposit_topups
+         )",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(d)
+}
+
 /// Даты, на которые понадобятся курсы НБРК: границы периода и все даты движений
 /// в валюте, отличной от валюты отчёта.
 pub fn needed_dates(conn: &Connection, p: &Period, opts: &ReportOpts) -> Result<Vec<String>> {
@@ -632,6 +648,22 @@ mod tests {
 
     fn opts(rc: &str, taxes: bool, reserves: bool) -> ReportOpts {
         ReportOpts { rc: rc.into(), no_taxes: taxes, no_reserves: reserves }
+    }
+
+    #[test]
+    fn latest_activity_ignores_drafts() {
+        let c = conn();
+        assert_eq!(latest_activity(&c).unwrap(), None);
+        c.execute("INSERT INTO balance_lines(kind, name, currency) VALUES ('cash','A','KZT')", []).unwrap();
+        c.execute(
+            "INSERT INTO balance_snapshots(line_id, date, amount_minor, is_draft) VALUES
+             (1, '2026-02-01', 100, 0), (1, '2026-03-05', 100, 1)",
+            [],
+        ).unwrap();
+        assert_eq!(latest_activity(&c).unwrap().as_deref(), Some("2026-02-01")); // черновик не считается
+        let dep = create_deposit(&c, "Вклад", "KZT", 10_000_00, 1000, "2026-01-01", 12, 3, true).unwrap();
+        c.execute("INSERT INTO deposit_topups(deposit_id, date, amount_minor) VALUES (?1, '2026-05-10', 5000)", params![dep]).unwrap();
+        assert_eq!(latest_activity(&c).unwrap().as_deref(), Some("2026-05-10"));
     }
 
     #[test]
