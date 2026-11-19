@@ -21,6 +21,14 @@ type OpRule = {
 const CURRENCIES = ["KZT", "USD", "EUR", "RUB"];
 const RECURRENCE_LABEL: Record<string, string> = { daily: "ежедневно", weekly: "еженедельно", monthly: "ежемесячно", yearly: "ежегодно" };
 
+/** Первая дата прошлого месяца (ISO) — старт фильтра по умолчанию. */
+function prevMonthStart(): string {
+  const d = new Date();
+  const y = d.getMonth() === 0 ? d.getFullYear() - 1 : d.getFullYear();
+  const m = d.getMonth() === 0 ? 12 : d.getMonth(); // 0-based номер текущего месяца == номер прошлого
+  return `${y}-${String(m).padStart(2, "0")}-01`;
+}
+
 const input = { padding: "6px 10px", borderRadius: 6, border: "1px solid #4b5563", background: "#1f2937", color: "#f3f4f6", fontSize: 14 };
 const label = { fontSize: 12, color: "#9ca3af", display: "flex", flexDirection: "column" as const, gap: 4 };
 const btnPrimary = { padding: "6px 14px", borderRadius: 6, border: "none", background: "#2563eb", color: "#fff", cursor: "pointer", fontSize: 14 };
@@ -39,9 +47,9 @@ export function OperationsTab({ hide }: { hide: boolean }) {
   const [msg, setMsg] = useState("");
   const [info, setInfo] = useState("");
 
-  // фильтры
-  const [fFrom, setFFrom] = useState("");
-  const [fTo, setFTo] = useState("");
+  // фильтры: по умолчанию — движения с начала предыдущего месяца по сегодня
+  const [fFrom, setFFrom] = useState(prevMonthStart);
+  const [fTo, setFTo] = useState(today());
   const [fType, setFType] = useState("");
   const [fCat, setFCat] = useState("");
 
@@ -327,6 +335,9 @@ export function OperationsTab({ hide }: { hide: boolean }) {
             <option value="">Все</option>
             {cats.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
           </select>
+        </label>
+        <label style={label}>&nbsp;
+          <button style={btnSecondary} onClick={() => { setFFrom(""); setFTo(""); }}>За всё время</button>
         </label>
         <div style={{ fontSize: 12, color: "#9ca3af" }}>
           Найдено: {rows.length}

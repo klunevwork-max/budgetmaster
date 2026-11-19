@@ -147,7 +147,7 @@ export function DateText(props: { value: string; onChange: (iso: string) => void
   const preBtn = { padding: "4px 8px", borderRadius: 6, border: "1px solid #4b5563", background: "#1f2937", color: "#e5e7eb", cursor: "pointer", fontSize: 12 };
 
   return (
-    <span ref={root} style={{ position: "relative", display: "inline-block" }}>
+    <span ref={root} style={{ position: "relative", display: "inline-block", alignSelf: "flex-start" }}>
       <input
         style={{ ...props.style, width: 128, paddingRight: 26, boxSizing: "border-box" }}
         disabled={props.disabled}
