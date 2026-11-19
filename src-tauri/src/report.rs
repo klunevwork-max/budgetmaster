@@ -66,17 +66,18 @@ pub struct RevalRow {
     pub effect: Option<String>,
 }
 
-/// Движение за период: проводка операции или начисление по вкладу (для всплывающего списка).
+/// Движение за период: проводка операции, начисление по вкладу или платёж по кредиту
+/// (для всплывающего списка).
 #[derive(Serialize)]
 pub struct Movement {
     pub date: String,
-    /// "income" | "expense" | "deposit"
+    /// "income" | "expense" | "deposit" | "loan"
     pub kind: String,
     pub currency: String,
     pub amount: String,
     #[serde(skip)]
     pub amount_minor: i64,
-    /// категория операции или название вклада
+    /// категория операции или название вклада/кредита
     pub label: Option<String>,
     pub comment: Option<String>,
 }
@@ -89,9 +90,11 @@ pub struct FlowRow {
     pub income: String,
     pub expense: String,
     pub deposit: String,
+    pub loan: String,
     pub income_rc: Option<String>,
     pub expense_rc: Option<String>,
     pub deposit_rc: Option<String>,
+    pub loan_rc: Option<String>,
     pub net_rc: Option<String>,
 }
 
@@ -110,6 +113,7 @@ pub struct Report {
     pub income_total: Option<String>,
     pub expense_total: Option<String>,
     pub deposit_total: Option<String>,
+    pub loan_total: Option<String>,
     pub net_total: Option<String>,
     pub movements: Vec<Movement>,
     pub ops_count: usize,
@@ -203,6 +207,10 @@ pub fn needed_dates(conn: &Connection, p: &Period, opts: &ReportOpts) -> Result<
     for d in deps {
         v.push(d.date);
     }
+    let (loan_dates, _) = loan_dates_in_period(conn, &p.start, &p.end, &opts.rc)?;
+    for d in loan_dates {
+        v.push(d);
+    }
     v.sort();
     v.dedup();
     Ok(v)
@@ -260,6 +268,74 @@ fn snapshot_warning(conn: &Connection, label: &str, date: &str, warnings: &mut V
         )),
     }
     Ok(())
+}
+
+/// Движения по кредитам за период (start; end]: платежи по графику, у которых дата
+/// прошла (факт оплаты не ведётся — считаем исполненным), и частичные погашения
+/// из loan_payments. Возвращает строки движений и даты, для которых нужен курс.
+pub fn loan_movements_in_period(
+    conn: &Connection,
+    start: &str,
+    end: &str,
+    rc: &str,
+) -> Result<(Vec<Movement>, Vec<String>)> {
+    use crate::loans::{all_loans, repayments_for, simulate};
+    let mut out: Vec<Movement> = Vec::new();
+    let mut dates: Vec<String> = Vec::new();
+    for loan in all_loans(conn)? {
+        for row in simulate(conn, &loan, end)? {
+            if row.status != "paid" || row.date.as_str() <= start || row.date.as_str() > end {
+                continue;
+            }
+            if row.payment_minor == 0 {
+                continue;
+            }
+            if loan.currency != rc {
+                dates.push(row.date.clone());
+            }
+            out.push(Movement {
+                date: row.date,
+                kind: "loan".to_string(),
+                currency: loan.currency.clone(),
+                amount: format_grouped(row.payment_minor),
+                amount_minor: row.payment_minor,
+                label: Some(loan.name.clone()),
+                comment: Some("платёж по графику".to_string()),
+            });
+        }
+        for rep in repayments_for(conn, loan.id)? {
+            if rep.date.as_str() <= start || rep.date.as_str() > end {
+                continue;
+            }
+            if loan.currency != rc {
+                dates.push(rep.date.clone());
+            }
+            out.push(Movement {
+                date: rep.date,
+                kind: "loan".to_string(),
+                currency: loan.currency.clone(),
+                amount: rep.amount,
+                amount_minor: rep.amount_minor,
+                label: Some(loan.name.clone()),
+                comment: Some(if rep.mode == "term" { "частичное погашение (срок)".to_string() } else { "частичное погашение (платёж)".to_string() }),
+            });
+        }
+    }
+    out.sort_by(|a, b| a.date.cmp(&b.date).then_with(|| a.label.cmp(&b.label)));
+    dates.sort();
+    dates.dedup();
+    Ok((out, dates))
+}
+
+/// Только даты платежей по кредитам — для needed_dates.
+pub fn loan_dates_in_period(
+    conn: &Connection,
+    start: &str,
+    end: &str,
+    rc: &str,
+) -> Result<(Vec<String>, usize)> {
+    let (rows, dates) = loan_movements_in_period(conn, start, end, rc)?;
+    Ok((dates, rows.len()))
 }
 
 struct RateBook<'a> {
@@ -351,15 +427,17 @@ struct FlowAcc {
     income: i64,
     expense: i64,
     deposit: i64,
+    loan: i64,
     income_rc: i128,
     expense_rc: i128,
     deposit_rc: i128,
+    loan_rc: i128,
     rc_ok: bool,
 }
 
 impl Default for FlowAcc {
     fn default() -> Self {
-        FlowAcc { income: 0, expense: 0, deposit: 0, income_rc: 0, expense_rc: 0, deposit_rc: 0, rc_ok: true }
+        FlowAcc { income: 0, expense: 0, deposit: 0, loan: 0, income_rc: 0, expense_rc: 0, deposit_rc: 0, loan_rc: 0, rc_ok: true }
     }
 }
 
@@ -544,7 +622,6 @@ pub fn build(conn: &Connection, p: &Period, opts: &ReportOpts) -> Result<Report>
 
     // начисления по вкладам — тот же блок движений, отдельной категорией «депозит»
     let (dep_rows, _) = deposit_interest_in_period(conn, &p.start, &p.end, rc)?;
-    let mut dep_total_rc: i128 = 0;
     let mut dep_rc_ok = true;
     for m in dep_rows {
         if opts.no_reserves && RESERVES.contains(&m.currency.as_str()) {
@@ -556,7 +633,6 @@ pub fn build(conn: &Connection, p: &Period, opts: &ReportOpts) -> Result<Report>
         match book.value_in(minor, &m.currency, rc, &m.date)? {
             Some(v) => {
                 e.deposit_rc += v as i128;
-                dep_total_rc += v as i128;
             }
             None => {
                 e.rc_ok = false;
@@ -570,14 +646,46 @@ pub fn build(conn: &Connection, p: &Period, opts: &ReportOpts) -> Result<Report>
         }
         movements.push(m);
     }
+
+    // платежи по кредитам — денежный отток: платежи по графику (дата прошла — считаем
+    // исполненными) и частичные погашения
+    let (loan_rows, _) = loan_movements_in_period(conn, &p.start, &p.end, rc)?;
+    let mut loan_total_rc: i128 = 0;
+    let mut loan_rc_ok = true;
+    for m in loan_rows {
+        if opts.no_reserves && RESERVES.contains(&m.currency.as_str()) {
+            continue;
+        }
+        let minor = m.amount_minor;
+        let e = flows.entry(m.currency.clone()).or_default();
+        e.loan = e.loan.checked_add(minor).ok_or_else(|| anyhow!("Переполнение суммы"))?;
+        match book.value_in(minor, &m.currency, rc, &m.date)? {
+            Some(v) => {
+                e.loan_rc += v as i128;
+                loan_total_rc += v as i128;
+            }
+            None => {
+                e.rc_ok = false;
+                loan_rc_ok = false;
+                let name = m.label.clone().unwrap_or_default();
+                warnings.push(format!(
+                    "Нет курса для пересчёта {} в {rc} на {} — платёж по «{name}» учтён только в родной валюте",
+                    m.currency, m.date
+                ));
+            }
+        }
+        movements.push(m);
+    }
     movements.sort_by(|a, b| a.date.cmp(&b.date));
 
     let mut inc_total = 0i128;
     let mut exp_total = 0i128;
     let mut dep_total = 0i128;
+    let mut loan_total = 0i128;
     let mut all_inc = true;
     let mut all_exp = true;
     let mut all_dep = true;
+    let mut all_loan = true;
     let mut flow_rows: Vec<FlowRow> = Vec::new();
     let mut keys: Vec<&String> = flows.keys().collect();
     keys.sort_by_key(|c| cur_pos(c));
@@ -586,28 +694,32 @@ pub fn build(conn: &Connection, p: &Period, opts: &ReportOpts) -> Result<Report>
         inc_total += e.income_rc;
         exp_total += e.expense_rc;
         dep_total += e.deposit_rc;
+        loan_total += e.loan_rc;
         if e.income != 0 && !e.rc_ok { all_inc = false }
         if e.expense != 0 && !e.rc_ok { all_exp = false }
         if e.deposit != 0 && !e.rc_ok { all_dep = false }
-        let net = if e.rc_ok { Some(fmt_minor(e.income_rc + e.deposit_rc - e.expense_rc)?) } else { None };
+        if e.loan != 0 && !e.rc_ok { all_loan = false }
+        let net = if e.rc_ok { Some(fmt_minor(e.income_rc + e.deposit_rc - e.expense_rc - e.loan_rc)?) } else { None };
         flow_rows.push(FlowRow {
             currency: cur.clone(),
             income: format_grouped(e.income),
             expense: format_grouped(e.expense),
             deposit: format_grouped(e.deposit),
+            loan: format_grouped(e.loan),
             income_rc: e.rc_ok.then(|| fmt_minor(e.income_rc).ok()).flatten(),
             expense_rc: e.rc_ok.then(|| fmt_minor(e.expense_rc).ok()).flatten(),
             deposit_rc: e.rc_ok.then(|| fmt_minor(e.deposit_rc).ok()).flatten(),
+            loan_rc: e.rc_ok.then(|| fmt_minor(e.loan_rc).ok()).flatten(),
             net_rc: net,
         });
     }
 
-    // Баланс объясняется операциями и депозитными начислениями, у которых дата
-    // начисления прошла: деньги зачислены (выплачены или капитализированы) и должны
-    // быть видны на балансе. Не хватило курса для какого-то начисления — сверка неопределима.
+    // Баланс объясняется операциями, депозитными начислениями и кредитами: у вкладов
+    // дата начисления прошла (выплата или капитализация), у кредитов платёж ушёл деньгами.
+    // Не хватило курса для какой-то позиции — сверка неопределима.
     let ops_net_rc = inc_total - exp_total;
-    let explained = ops_net_rc + dep_total;
-    let explained_ok = all_dep && dep_rc_ok;
+    let explained = ops_net_rc + dep_total - loan_total;
+    let explained_ok = all_dep && dep_rc_ok && all_loan && loan_rc_ok;
     let unmarked_with = if ok_with && explained_ok { Some(fmt_minor(delta_with - explained)?) } else { None };
     let unmarked_no = if ok_no && explained_ok { Some(fmt_minor(no_reval - explained)?) } else { None };
 
@@ -625,7 +737,8 @@ pub fn build(conn: &Connection, p: &Period, opts: &ReportOpts) -> Result<Report>
         income_total: if all_inc { Some(fmt_minor(inc_total)?) } else { None },
         expense_total: if all_exp { Some(fmt_minor(exp_total)?) } else { None },
         deposit_total: if all_dep && dep_rc_ok { Some(fmt_minor(dep_total)?) } else { None },
-        net_total: if all_inc && all_exp { Some(fmt_minor(ops_net_rc)?) } else { None },
+        loan_total: if all_loan && loan_rc_ok { Some(fmt_minor(loan_total)?) } else { None },
+        net_total: if explained_ok && all_inc && all_exp { Some(fmt_minor(explained)?) } else { None },
         movements,
         ops_count,
         ops_excluded: excluded,
@@ -641,6 +754,7 @@ mod tests {
     use super::*;
     use crate::db::migrate;
     use crate::deposits::create_deposit;
+    use crate::loans::{create_loan, record_repayment};
     use rusqlite::Connection;
 
     fn conn() -> Connection {
@@ -690,6 +804,9 @@ mod tests {
         ).unwrap();
         // вклад 365 000 KZT, 12% годовых, капитализация ежемесячно: 15.02 начислено ровно 3 720.00
         create_deposit(&c, "Вклад", "KZT", 36_500_000, 1200, "2026-01-15", 3, 1, true).unwrap();
+        // кредит 12 000.00 KZT под 0%: платёж 1 000.00 выходит 15.02, плюс гашение 3 000.00 20.02
+        let loan_id = create_loan(&c, "Кредит", "KZT", 1_200_000, 0, "2026-01-15", 12, "annuity").unwrap();
+        record_repayment(&c, loan_id, "2026-02-20", 300_000, "payment").unwrap();
         // операции: доход 100 USD (10.02), расход 500 KZT «Продукты», расход 1000 KZT «Налоги» (tax)
         c.execute("INSERT INTO categories(name, type, is_interest, is_tax) VALUES ('Продукты','expense',0,0), ('Налоги','expense',0,1)", []).unwrap();
         c.execute("INSERT INTO operations(date, type, currency, amount_minor, category_id, comment) VALUES ('2026-02-10','income','USD',10000,NULL,'')", []).unwrap();
@@ -711,24 +828,28 @@ mod tests {
         // доход 100 USD по курсу дня 480 = 48 000.00; расходы 500 + 1000 = 1500.00; нетто 46 500.00
         assert_eq!(rep.income_total.as_deref(), Some(format_grouped(4_800_000).as_str()));
         assert_eq!(rep.expense_total.as_deref(), Some(format_grouped(150_000).as_str()));
-        assert_eq!(rep.net_total.as_deref(), Some(format_grouped(4_650_000).as_str()));
-        // депозит: 3 720.00 KZT
+        // нетто = доход − расход + депозит − кредиты = 48 000 − 1 500 + 3 720 − 4 000 = 46 220.00
+        assert_eq!(rep.net_total.as_deref(), Some(format_grouped(4_622_000).as_str()));
+        // депозит: 3 720.00 KZT; кредиты: 4 000.00 KZT (платёж 1 000 + гашение 3 000)
         assert_eq!(rep.deposit_total.as_deref(), Some(format_grouped(372_000).as_str()));
+        assert_eq!(rep.loan_total.as_deref(), Some(format_grouped(400_000).as_str()));
         // сверка: дельта с переоценкой = переоценка USD-остатка (480→500 на 10 000.00) = +200 000.00;
-        // объясняющие = операции (48 000 − 1 500) + депозит 3 720 = 50 220.00
-        assert_eq!(rep.unmarked_with_reval.as_deref(), Some(format_grouped(14_978_000).as_str()));
+        // объясняющие = операции (48 000 − 1 500) + депозит 3 720 − кредиты 4 000 = 46 220.00
+        assert_eq!(rep.unmarked_with_reval.as_deref(), Some(format_grouped(15_378_000).as_str()));
         // без переоценки дельта нулевая (сдвигов остатков нет) → минус объясняющие
-        assert_eq!(rep.unmarked_no_reval.as_deref(), Some(format_grouped(-5_022_000).as_str()));
-        // движения: 3 операции + 1 начисление, по датам
-        assert_eq!(rep.movements.len(), 4);
+        assert_eq!(rep.unmarked_no_reval.as_deref(), Some(format_grouped(-4_622_000).as_str()));
+        // движения: 3 операции + начисление + 2 кредитных, по датам
+        assert_eq!(rep.movements.len(), 6);
         assert_eq!(rep.movements.iter().map(|m| m.kind.as_str()).collect::<Vec<_>>(),
-            vec!["income", "deposit", "expense", "expense"]); // по датам: 10.02, 15.02, 20.02, 21.02
+            vec!["income", "deposit", "loan", "expense", "loan", "expense"]); // 10.02, 15.02, 15.02, 20.02, 20.02, 21.02
         assert_eq!(rep.movements[1].label.as_deref(), Some("Вклад"));
+        assert_eq!(rep.movements[2].comment.as_deref(), Some("платёж по графику"));
+        assert_eq!(rep.movements[4].comment.as_deref(), Some("частичное погашение (платёж)"));
 
-        // налоги исключены: остался один расход 500.00, движений 3
+        // налоги исключены: остался один расход 500.00; движений −1
         let rep2 = build(&c, &p, &opts("KZT", true, false)).unwrap();
         assert_eq!(rep2.expense_total.as_deref(), Some(format_grouped(50_000).as_str()));
-        assert_eq!(rep2.movements.len(), 3);
+        assert_eq!(rep2.movements.len(), 5);
         assert_eq!(rep2.ops_count, 2);
 
         // резервы исключены: пропали USD-остаток, USD-доход; переоценки нет

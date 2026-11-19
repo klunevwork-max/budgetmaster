@@ -6,7 +6,7 @@ import { Amt, DateText, cell, cellR, today } from "./ui";
 type Cur = { currency: string; start: string; end: string; delta: string };
 type RevalRow = { currency: string; bal_start: string; rate_start: string | null; rate_end: string | null; rate_delta: string | null; effect: string | null };
 type Movement = { date: string; kind: string; currency: string; amount: string; label: string | null; comment: string | null };
-type Flow = { currency: string; income: string; expense: string; deposit: string; income_rc: string | null; expense_rc: string | null; deposit_rc: string | null; net_rc: string | null };
+type Flow = { currency: string; income: string; expense: string; deposit: string; loan: string; income_rc: string | null; expense_rc: string | null; deposit_rc: string | null; loan_rc: string | null; net_rc: string | null };
 type RateU = { kind: string; currency: string; rate: string; source_date: string; source: string; gap_days: number };
 type Report = {
   start_date: string; end_date: string; auto_start: boolean; report_currency: string;
@@ -14,7 +14,7 @@ type Report = {
   delta_with_reval: string | null; delta_no_reval: string | null; reval_effect: string | null;
   reval_rows: RevalRow[];
   flows: Flow[];
-  income_total: string | null; expense_total: string | null; deposit_total: string | null; net_total: string | null;
+  income_total: string | null; expense_total: string | null; deposit_total: string | null; loan_total: string | null; net_total: string | null;
   movements: Movement[];
   ops_count: number; ops_excluded: number;
   unmarked_with_reval: string | null; unmarked_no_reval: string | null;
@@ -24,11 +24,12 @@ type Mode = "both" | "with" | "without";
 
 const isDate = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s);
 const RC_LABELS: Record<string, string> = { KZT: "₸ тенге", USD: "$ доллар", EUR: "€ евро", RUB: "₽ рубль" };
-const KIND_LABEL: Record<string, string> = { income: "доход", expense: "расход", deposit: "депозит" };
+const KIND_LABEL: Record<string, string> = { income: "доход", expense: "расход", deposit: "депозит", loan: "кредит" };
 const KIND_STYLE: Record<string, React.CSSProperties> = {
   income: { background: "#e7f6ec", color: "#15803d" },
   expense: { background: "#fdecec", color: "#b91c1c" },
   deposit: { background: "#e8f0fe", color: "#1d4ed8" },
+  loan: { background: "#f1eadc", color: "#92400e" },
 };
 
 const card = { background: "#ffffff", border: "1px solid #e5e7eb", borderRadius: 12, boxShadow: "0 1px 3px rgba(0,0,0,.05)", overflow: "hidden" as const };
@@ -166,9 +167,9 @@ export default function ReportNewTab({ hide }: { hide: boolean }) {
               <div style={kpiHint}>разница двух строк выше</div>
             </div>
             <div style={{ ...card, padding: 20 }}>
-              <div style={kpiLabel}>Чистый результат операций</div>
+              <div style={kpiLabel}>Чистый денежный поток</div>
               <div style={kpiValue}>{val(rep.net_total)}</div>
-              <div style={kpiHint}>доход − расход, без депозитов</div>
+              <div style={kpiHint}>доход − расход + депозиты − кредиты</div>
             </div>
           </div>
 
@@ -201,7 +202,7 @@ export default function ReportNewTab({ hide }: { hide: boolean }) {
 
             {/* 3. Операции и депозиты */}
             <div style={card} ref={hoverRef}>
-              <div style={cardHead}>3. Операции и депозиты за период (в {rcCur})</div>
+              <div style={cardHead}>3. Движения за период (в {rcCur})</div>
               <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
                 <tbody>
                   <tr>
@@ -215,6 +216,10 @@ export default function ReportNewTab({ hide }: { hide: boolean }) {
                   <tr>
                     <td style={{ ...cell, padding: "10px 16px" }}>Начисления по депозитам</td>
                     <td style={{ ...cellR, padding: "10px 16px", color: "#1d4ed8" }}>{val(rep.deposit_total)}</td>
+                  </tr>
+                  <tr>
+                    <td style={{ ...cell, padding: "10px 16px" }}>Платежи по кредитам</td>
+                    <td style={{ ...cellR, padding: "10px 16px", color: "#92400e" }}>{val(rep.loan_total, true)}</td>
                   </tr>
                   <tr style={{ background: "#f9fafb" }}>
                     <td style={{ ...cell, padding: "10px 16px", fontWeight: 600 }}>Нетто</td>
@@ -230,6 +235,7 @@ export default function ReportNewTab({ hide }: { hide: boolean }) {
                       <th style={{ ...cellR, padding: "8px 16px" }}>Доход</th>
                       <th style={{ ...cellR, padding: "8px 16px" }}>Расход</th>
                       <th style={{ ...cellR, padding: "8px 16px" }}>Депозиты</th>
+                      <th style={{ ...cellR, padding: "8px 16px" }}>Кредиты</th>
                       <th style={{ ...cellR, padding: "8px 16px" }}>Итог ({rcCur})</th>
                     </tr>
                   </thead>
@@ -245,6 +251,9 @@ export default function ReportNewTab({ hide }: { hide: boolean }) {
                         </td>
                         <td style={{ ...cellR, padding: "8px 16px" }}>
                           {val(f.deposit)}{f.deposit_rc && f.currency !== rcCur && <div style={{ fontSize: 11, color: "#9ca3af" }}>≈ {val(f.deposit_rc)}</div>}
+                        </td>
+                        <td style={{ ...cellR, padding: "8px 16px" }}>
+                          {val(f.loan, true)}{f.loan_rc && f.currency !== rcCur && <div style={{ fontSize: 11, color: "#9ca3af" }}>≈ {val(f.loan_rc)}</div>}
                         </td>
                         <td style={{ ...cellR, padding: "8px 16px" }}>{val(f.net_rc)}</td>
                       </tr>
@@ -278,7 +287,7 @@ export default function ReportNewTab({ hide }: { hide: boolean }) {
                       <span style={{ ...KIND_STYLE[o.kind], padding: "1px 7px", borderRadius: 99, fontSize: 11, fontWeight: 600 }}>
                         {KIND_LABEL[o.kind] ?? o.kind}
                       </span>
-                      <span style={{ fontVariantNumeric: "tabular-nums", fontWeight: 600 }}><Amt a={o.amount} hide={hide} neg={o.kind === "expense" ? true : undefined} /> {o.currency}</span>
+                      <span style={{ fontVariantNumeric: "tabular-nums", fontWeight: 600 }}><Amt a={o.amount} hide={hide} neg={o.kind === "expense" || o.kind === "loan" ? true : undefined} /> {o.currency}</span>
                       <span style={{ color: "#6b7280" }}>{o.label ?? "без категории"}</span>
                       {o.comment && <span style={{ color: "#9ca3af", fontSize: 12 }}>{o.comment}</span>}
                     </div>
@@ -348,7 +357,7 @@ export default function ReportNewTab({ hide }: { hide: boolean }) {
                 )}
               </div>
               <p style={{ ...pad, margin: 0, fontSize: 12, color: "#6b7280", lineHeight: 1.4 }}>
-                Разница между фактическим изменением баланса и операциями за период. Начисления по депозитам, у которых дата прошла, засчитываются как объясняющие: выплата должна быть видна на балансе, а при капитализации — расти на счёте вклада, учитываемом в балансах.
+                Разница между фактическим изменением баланса и объясняющими его движениями: операциями, начислениями по депозитам и кредитами. Дата начисления по вкладу прошла — деньги зачислены (выплата видна на балансе, капитализация — растит счёт вклада). Платёж по кредиту и частичное погашение — отток: они тоже вычитаются из разницы.
               </p>
             </div>
           </div>
