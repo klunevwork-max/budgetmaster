@@ -161,7 +161,13 @@ export function OperationsTab({ hide }: { hide: boolean }) {
     try { await fn(); await load(); } catch (e) { setMsg(String(e)); }
   }
 
-  const sum = rows.reduce((acc, o) => acc + (o.type === "expense" ? -o.amount_minor : o.amount_minor), 0) / 100;
+  // итоги по каждой валюте отдельно: складывать USD с KZT в одно число некорректно
+  const sums: Record<string, number> = {};
+  for (const o of rows) {
+    sums[o.currency] = (sums[o.currency] ?? 0) + (o.type === "expense" ? -o.amount_minor : o.amount_minor);
+  }
+  const sumCurs = Object.entries(sums).filter(([, v]) => v !== 0).sort(([a], [b]) => CURRENCIES.indexOf(a) - CURRENCIES.indexOf(b));
+  const mixed = sumCurs.length > 1;
 
   return (
     <div style={{ padding: "24px", color: "#e5e7eb" }}>
@@ -341,10 +347,15 @@ export function OperationsTab({ hide }: { hide: boolean }) {
         </label>
         <div style={{ fontSize: 12, color: "#9ca3af" }}>
           Найдено: {rows.length}
-          <div style={{ fontSize: 15, fontWeight: "bold", color: hide ? "#9ca3af" : (sum < 0 ? "#f87171" : "#34d399") }}>
-            {hide ? "••••" : `${sum < 0 ? "−" : "+"}${whole(Math.abs(sum).toFixed(2))}`}
+          <div style={{ fontSize: 15, fontWeight: 600, opacity: 0.75, display: "flex", gap: 14, flexWrap: "wrap", fontVariantNumeric: "tabular-nums" }}>
+            {sumCurs.length === 0 && <span style={{ color: "#6b7280" }}>—</span>}
+            {sumCurs.map(([cur, v]) => (
+              <span key={cur} style={{ color: hide ? "#6b7280" : (v < 0 ? "#f87171" : "#34d399") }}>
+                {mixed ? "≈ " : ""}{v < 0 ? "−" : "+"}{hide ? "••••" : whole((Math.abs(v) / 100).toFixed(2))} <span style={{ fontSize: 11, color: "#6b7280", fontWeight: 400 }}>{cur}</span>
+              </span>
+            ))}
           </div>
-          <div style={{ fontSize: 10, color: "#6b7280" }}>итог без пересчёта валют</div>
+          <div style={{ fontSize: 10, color: "#6b7280" }}>{mixed ? "по каждой валюте отдельно, ≈ — без пересчёта в общую" : "итог по всем проводкам"}</div>
         </div>
       </div>
 
