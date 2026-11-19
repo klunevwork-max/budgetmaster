@@ -602,10 +602,14 @@ pub fn build(conn: &Connection, p: &Period, opts: &ReportOpts) -> Result<Report>
         });
     }
 
-    // изменения баланса объясняются только расходами/доходами; депозиты — отдельный контур
+    // Баланс объясняется операциями и депозитными начислениями, у которых дата
+    // начисления прошла: деньги зачислены (выплачены или капитализированы) и должны
+    // быть видны на балансе. Не хватило курса для какого-то начисления — сверка неопределима.
     let ops_net_rc = inc_total - exp_total;
-    let unmarked_with = if ok_with { Some(fmt_minor(delta_with - ops_net_rc)?) } else { None };
-    let unmarked_no = if ok_no { Some(fmt_minor(no_reval - ops_net_rc)?) } else { None };
+    let explained = ops_net_rc + dep_total;
+    let explained_ok = all_dep && dep_rc_ok;
+    let unmarked_with = if ok_with && explained_ok { Some(fmt_minor(delta_with - explained)?) } else { None };
+    let unmarked_no = if ok_no && explained_ok { Some(fmt_minor(no_reval - explained)?) } else { None };
 
     Ok(Report {
         start_date: p.start.clone(),
@@ -710,13 +714,16 @@ mod tests {
         assert_eq!(rep.net_total.as_deref(), Some(format_grouped(4_650_000).as_str()));
         // депозит: 3 720.00 KZT
         assert_eq!(rep.deposit_total.as_deref(), Some(format_grouped(372_000).as_str()));
+        // сверка: дельта с переоценкой = переоценка USD-остатка (480→500 на 10 000.00) = +200 000.00;
+        // объясняющие = операции (48 000 − 1 500) + депозит 3 720 = 50 220.00
+        assert_eq!(rep.unmarked_with_reval.as_deref(), Some(format_grouped(14_978_000).as_str()));
+        // без переоценки дельта нулевая (сдвигов остатков нет) → минус объясняющие
+        assert_eq!(rep.unmarked_no_reval.as_deref(), Some(format_grouped(-5_022_000).as_str()));
         // движения: 3 операции + 1 начисление, по датам
         assert_eq!(rep.movements.len(), 4);
         assert_eq!(rep.movements.iter().map(|m| m.kind.as_str()).collect::<Vec<_>>(),
             vec!["income", "deposit", "expense", "expense"]); // по датам: 10.02, 15.02, 20.02, 21.02
         assert_eq!(rep.movements[1].label.as_deref(), Some("Вклад"));
-        // разность объяснена: delta_with(200000 + изменение старт→конец по KZT и USD-движениям) − net − ...
-        assert!(rep.unmarked_with_reval.is_some());
 
         // налоги исключены: остался один расход 500.00, движений 3
         let rep2 = build(&c, &p, &opts("KZT", true, false)).unwrap();
