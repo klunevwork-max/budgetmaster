@@ -436,9 +436,11 @@ pub fn accrued_between(conn: &Connection, dep: &Deposit, from: NaiveDate, to: Na
         let pe = period_end(dep, ps, end);
         let mut period_interest = interest_for(base, dep.rate_bp, (pe - ps).num_days());
         let mut in_window = interest_for(base, dep.rate_bp, overlap_days(ps, pe, from, to));
-        while ti < topups.len() && topups[ti].0 < pe {
+        while ti < topups.len() && topups[ti].0 <= pe {
             let (td, ta) = topups[ti];
             if td >= ps {
+                // на дату самого начисления деньги уже не дают процентов (0 дней),
+                // но тело меняется сразу — ряд с этой датой и есть точка движения
                 period_interest += interest_for(ta, dep.rate_bp, (pe - td).num_days());
                 in_window += interest_for(ta, dep.rate_bp, overlap_days(td, pe, from, to));
             }
@@ -478,7 +480,7 @@ pub fn simulate(conn: &Connection, dep: &Deposit, as_of: &str) -> Result<Vec<Acc
         // базовые проценты на остаток начала периода + проценты пополнений со своих дат
         let mut interest = interest_for(balance, dep.rate_bp, days);
         let mut applied: i128 = 0;
-        while ti < topups.len() && topups[ti].0 < p_end {
+        while ti < topups.len() && topups[ti].0 <= p_end {
             let (td, ta) = topups[ti];
             if td >= period_start {
                 interest += interest_for(ta, dep.rate_bp, (p_end - td).num_days());
@@ -501,7 +503,8 @@ pub fn simulate(conn: &Connection, dep: &Deposit, as_of: &str) -> Result<Vec<Acc
         }
     }
 
-    // пополнение ровно на дату окончания не начисляется — принимаем как есть до возврата
+    // движения позже даты окончания (остались после досрочного закрытия) —
+    // принимаем как есть, до возврата вклада, процентов они не дают
     while ti < topups.len() {
         balance += topups[ti].1;
         ti += 1;
@@ -550,7 +553,8 @@ pub fn state_at(conn: &Connection, dep: &Deposit, as_of: &str) -> Result<Deposit
     } else {
         let base = last_paid.map(|r| r.balance_after_minor).unwrap_or(dep.principal_minor);
         // движения внутри текущего (ещё не закрытого) периода уже лежат на вкладе,
-        // хотя в график попадут только в конце периода
+        // хотя в график попадут только в конце периода; строгое «>» — движения
+        // ровно в дату закрытого ряда учтены самим рядом (balance_after)
         let pending: i64 = conn
             .query_row(
                 "SELECT COALESCE(sum(amount_minor), 0) FROM deposit_topups
@@ -965,6 +969,32 @@ mod tests {
         let d = all_deposits(&c).unwrap().into_iter().find(|x| x.id == id).unwrap();
         assert_eq!(d.closed_on, None);
         assert_eq!(d.end_date, "2026-04-01");
+    }
+
+    #[test]
+    fn movement_on_accrual_date_shows_immediately() {
+        let c = conn();
+        // вклад 30 000 000.00, 12%, ежемесячно с капитализацией, открыт 01.10.2026:
+        // ряды начисления выходят 1-го числа, пополнение датировано ровно 01.12
+        let id = create_deposit(&c, "Вклад", "KZT", 3_000_000_000, 1200, "2026-10-01", 6, 1, true, false, None, None, "KZ").unwrap();
+        let d = all_deposits(&c).unwrap().into_iter().find(|x| x.id == id).unwrap();
+        record_topup(&c, id, "2026-12-01", 3_000_000_000).unwrap();
+
+        let rows = schedule_for(&c, id, "2026-12-17").unwrap();
+        let on_date = rows.iter().find(|r| r.date == "2026-12-01").unwrap();
+        assert_eq!(on_date.status, "paid");
+        assert_eq!(on_date.topup_minor, 3_000_000_000); // пополнение попало в ряд своей даты
+
+        // сумма на сегодня включает его сразу, а не после 01.01.2027
+        let s = state_at(&c, &d, "2026-12-17").unwrap();
+        assert_eq!(s.balance_minor, on_date.balance_after_minor);
+        assert!(s.balance_minor >= 6_000_000_000, "тело 60 000 000 + проценты: {}", s.balance_minor);
+        assert_eq!(s.topped_up_minor, 3_000_000_000);
+        // и на саму дату пополнения уже видно
+        assert_eq!(state_at(&c, &d, "2026-12-01").unwrap().balance_minor, s.balance_minor);
+        // процент за декабрь считается по выросшей базе: ряд 01.01.2027 больше декабрьского
+        let jan = rows.iter().find(|r| r.date == "2027-01-01").unwrap();
+        assert!(jan.interest_minor > on_date.interest_minor, "{} > {}", jan.interest_minor, on_date.interest_minor);
     }
 
     #[test]
