@@ -39,6 +39,13 @@ type AccrualRow = {
 const CURRENCIES = ["KZT", "USD", "EUR", "RUB"];
 const REGIONS = [{ v: "KZ", t: "Казахстан" }, { v: "RU", t: "Россия" }];
 const regionName = (v: string) => REGIONS.find((r) => r.v === v)?.t ?? v;
+/// значение фильтра «не указано»: в списке вместо id
+const NONE = "__none__";
+
+/** строка фильтра по элементу справочника: NONE — без значения, иначе id */
+function matches(id: number | null, want: string): boolean {
+  return want === NONE ? id === null : id !== null && String(id) === want;
+}
 
 const input = { padding: "6px 10px", borderRadius: 6, border: "1px solid #4b5563", background: "#1f2937", color: "#f3f4f6", fontSize: 14 };
 const label = { fontSize: 12, color: "#9ca3af", display: "flex", flexDirection: "column" as const, gap: 4 };
@@ -196,9 +203,9 @@ export function DepositsTab() {
     .filter((d) => {
       const st = states[d.id];
       if (!showClosed && (st?.closed || d.closed_on)) return false;
-      if (fOwner !== "" && String(d.owner_id ?? "") !== fOwner) return false;
+      if (fOwner !== "" && !matches(d.owner_id, fOwner)) return false;
       if (fRegion !== "" && d.region !== fRegion) return false;
-      if (fBank !== "" && String(d.bank_id ?? "") !== fBank) return false;
+      if (fBank !== "" && !matches(d.bank_id, fBank)) return false;
       if (fCurFilter !== "" && d.currency !== fCurFilter) return false;
       return true;
     })
@@ -219,6 +226,7 @@ export function DepositsTab() {
           <select style={input} value={fOwner} onChange={(e) => setFOwner(e.target.value)}>
             <option value="">все</option>
             {owners.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+            <option value={NONE}>не указано</option>
           </select>
         </label>
         <label style={label}>Страна
@@ -231,6 +239,7 @@ export function DepositsTab() {
           <select style={input} value={fBank} onChange={(e) => setFBank(e.target.value)}>
             <option value="">все</option>
             {banks.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+            <option value={NONE}>не указано</option>
           </select>
         </label>
         <label style={label}>Валюта
@@ -369,11 +378,14 @@ export function DepositsTab() {
             <div key={dep.id} style={{ background: "#111827", border: "1px solid #374151", borderRadius: "12px", padding: "20px" }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "16px" }}>
                 <div>
-                  <h3 style={{ fontSize: "18px", fontWeight: "bold", color: "#f3f4f6", margin: "0 0 4px 0" }}>{dep.name}</h3>
+                  <h3 style={{ fontSize: "18px", fontWeight: "bold", color: "#f3f4f6", margin: "0 0 4px 0" }}>
+                    {dep.name}
+                    <span style={{ fontSize: 13, fontWeight: "normal", color: "#9ca3af", marginLeft: 8 }}>
+                      {dep.owner_name ?? "владелец не указан"} • {regionName(dep.region)} • {dep.bank_name ?? "банк не указан"}
+                    </span>
+                  </h3>
                   <span style={{ fontSize: 13, color: "#9ca3af" }}>
                     Открыт: {dep.start_date} • До: {dep.end_date} • Срок: {dep.term_months} мес. • Ставка: {ratePercent}% • Начисление: {accrualLabel[dep.accrual_months] ?? `${dep.accrual_months} мес.`}{dep.payout_first && dep.accrual_months === 1 ? " (1-го числа)" : ""} • {dep.capitalize ? "капитализация" : "выплата"}
-                    <br />
-                    {dep.owner_name ?? "без владельца"} • {regionName(dep.region)} • {dep.bank_name ?? "банк не указан"}
                   </span>
                 </div>
                 <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
