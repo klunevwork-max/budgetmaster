@@ -57,6 +57,8 @@ pub struct CashFlow {
     pub tax_total: String,
     pub tax_items: usize,
     pub no_taxes: bool,
+    /// валюта, в которую пересчитан план (KZT, RUB, USD или EUR)
+    pub disp_currency: String,
     pub warnings: Vec<String>,
 }
 
@@ -70,15 +72,24 @@ fn sched_label(rec: &str) -> String {
     }
 }
 
-/// Перевод минорной суммы в KZT по курсу на дату; None — курса нет.
-fn to_kzt(conn: &Connection, cur: &str, minor: i64, as_of: &str) -> Result<Option<i64>> {
-    if cur == "KZT" {
-        return Ok(Some(minor));
+/// Валюты, в которые можно пересчитать план.
+pub const DISP: [&str; 4] = ["KZT", "USD", "EUR", "RUB"];
+
+/// Сумма `minor` в валюте `from` — в валюту `to` по курсу НБРК на дату.
+/// Ошибка — готовый текст предупреждения о недостающем курсе.
+fn to_disp(conn: &Connection, from: &str, minor: i64, to: &str, as_of: &str) -> Result<Result<i64, String>> {
+    if from == to {
+        return Ok(Ok(minor));
     }
-    Ok(match rates::lookup(conn, cur, as_of)? {
-        Some(r) => i64::try_from(div_round_half_even(minor as i128 * r.rate_scaled as i128, SCALE as i128)).ok(),
-        None => None,
-    })
+    let (r_from, r_to) = (rates::lookup(conn, from, as_of)?, rates::lookup(conn, to, as_of)?);
+    if r_from.is_none() || r_to.is_none() {
+        let lack = if r_from.is_none() { format!("Нет курса {from}→KZT") } else { format!("Нет курса KZT→{to}") };
+        return Ok(Err(lack));
+    }
+    let (r_from, r_to) = (r_from.unwrap(), r_to.unwrap());
+    // оба курса — KZT за единицу валюты, значит пересчёт — отношение курсов
+    let v = div_round_half_even(minor as i128 * r_from.rate_scaled as i128, r_to.rate_scaled as i128);
+    Ok(Ok(i64::try_from(v).unwrap_or(i64::MAX)))
 }
 
 /// Месячный эквивалент суммы `minor`, выдаваемой с периодичностью `rec`.
@@ -109,8 +120,11 @@ fn iso(d: NaiveDate) -> String {
     d.format("%Y-%m-%d").to_string()
 }
 
-pub fn build(conn: &Connection, as_of: &str, no_taxes: bool) -> Result<CashFlow> {
+pub fn build(conn: &Connection, as_of: &str, no_taxes: bool, disp: &str) -> Result<CashFlow> {
     validate_date(as_of)?;
+    if !DISP.contains(&disp) {
+        return Err(anyhow!("Валюта отображения: {}", DISP.join(", ")));
+    }
     let today = parse(as_of).ok_or_else(|| anyhow!("Некорректная дата"))?;
     let mut warnings: Vec<String> = Vec::new();
     let (mut incomes, mut passive, mut expenses): (Vec<CfItem>, Vec<CfItem>, Vec<CfItem>) =
@@ -148,9 +162,12 @@ pub fn build(conn: &Connection, as_of: &str, no_taxes: bool) -> Result<CashFlow>
             ),
             _ => (native, r.currency.as_str()),
         };
-        let Some(monthly) = to_kzt(conn, conv_cur, conv_minor, as_of)? else {
-            warnings.push(format!("Нет курса {conv_cur}→KZT на {as_of}: расписание #{} не учтено", r.id));
-            continue;
+        let monthly = match to_disp(conn, conv_cur, conv_minor, disp, as_of)? {
+            Ok(v) => v,
+            Err(w) => {
+                warnings.push(format!("{w} на {as_of}: расписание #{} не учтено", r.id));
+                continue;
+            }
         };
         let name = r
             .category_name
@@ -201,9 +218,12 @@ pub fn build(conn: &Connection, as_of: &str, no_taxes: bool) -> Result<CashFlow>
             .iter()
             .find(|r| r.interest_minor > 0 && r.date.as_str() >= as_of)
             .map(|r| r.date.clone());
-        let Some(monthly) = to_kzt(conn, &d.currency, native, as_of)? else {
-            warnings.push(format!("Нет курса {}→KZT на {as_of}: вклад «{}» не учтён", d.currency, d.name));
-            continue;
+        let monthly = match to_disp(conn, &d.currency, native, disp, as_of)? {
+            Ok(v) => v,
+            Err(w) => {
+                warnings.push(format!("{w} на {as_of}: вклад «{}» не учтён", d.name));
+                continue;
+            }
         };
         passive.push(CfItem {
             src: "deposit".into(),
@@ -228,9 +248,12 @@ pub fn build(conn: &Connection, as_of: &str, no_taxes: bool) -> Result<CashFlow>
         if st.closed {
             continue;
         }
-        let Some(monthly) = to_kzt(conn, &loan.currency, st.monthly_payment_minor, as_of)? else {
-            warnings.push(format!("Нет курса {}→KZT на {as_of}: кредит «{}» не учтён", loan.currency, loan.name));
-            continue;
+        let monthly = match to_disp(conn, &loan.currency, st.monthly_payment_minor, disp, as_of)? {
+            Ok(v) => v,
+            Err(w) => {
+                warnings.push(format!("{w} на {as_of}: кредит «{}» не учтён", loan.name));
+                continue;
+            }
         };
         expenses.push(CfItem {
             src: "loan".into(),
@@ -267,6 +290,7 @@ pub fn build(conn: &Connection, as_of: &str, no_taxes: bool) -> Result<CashFlow>
         tax_total: format_grouped(tax_total),
         tax_items,
         no_taxes,
+        disp_currency: disp.to_string(),
         warnings,
     })
 }
@@ -281,8 +305,8 @@ fn with_conn<T>(
 }
 
 #[tauri::command]
-pub async fn cash_flow(state: State<'_, AppState>, as_of: String, no_taxes: bool) -> Result<CashFlow, String> {
-    with_conn(&state, |c| build(c, &as_of, no_taxes))
+pub async fn cash_flow(state: State<'_, AppState>, as_of: String, no_taxes: bool, currency: String) -> Result<CashFlow, String> {
+    with_conn(&state, |c| build(c, &as_of, no_taxes, &currency))
 }
 
 #[cfg(test)]
@@ -301,6 +325,37 @@ mod tests {
     }
 
     #[test]
+    fn plan_can_be_shown_in_another_currency() {
+        let c = conn();
+        let sal = add_category(&c, "Зарплата", "income").unwrap();
+        create_rule(&c, "2026-01-05", "income", "KZT", 550_000, Some(sal), None, "monthly", None, None, None, None, "2026-03-01").unwrap();
+        // 1 USD = 500.00 KZT, 1 RUB = 5.50 KZT
+        rates::store(&c, "USD", "2026-03-01", "2026-03-01", 500_000_000, "nbrk", 0).unwrap();
+        rates::store(&c, "RUB", "2026-03-01", "2026-03-01", 5_500_000, "nbrk", 0).unwrap();
+
+        let kz = build(&c, "2026-03-01", false, "KZT").unwrap();
+        assert_eq!((kz.disp_currency.as_str(), kz.incomes[0].monthly_minor), ("KZT", 550_000));
+
+        // 5 500.00 KZT / 5.50 = 1 000.00 RUB
+        let ru = build(&c, "2026-03-01", false, "RUB").unwrap();
+        assert_eq!((ru.disp_currency.as_str(), ru.incomes[0].monthly_minor), ("RUB", 100_000));
+        assert_eq!(ru.income_total, "1\u{a0}000.00");
+        assert_eq!(ru.net, ru.income_total);
+        // сама сумма при этом не меняется: родная валюта и пересчёт остаются в строке
+        assert_eq!(ru.incomes[0].currency, "KZT");
+        // 5 500.00 KZT / 500 = 11.00 USD
+        assert_eq!(build(&c, "2026-03-01", false, "USD").unwrap().incomes[0].monthly_minor, 1_100);
+
+        // если курса в валюту отображения нет — строка не исчезает молча
+        c.execute("DELETE FROM exchange_rates WHERE currency = 'RUB'", []).unwrap();
+        let broken = build(&c, "2026-03-01", false, "RUB").unwrap();
+        assert!(broken.incomes.is_empty());
+        assert!(broken.warnings.iter().any(|w| w.contains("Нет курса KZT→RUB")), "{:?}", broken.warnings);
+
+        assert!(build(&c, "2026-03-01", false, "GBP").is_err());
+    }
+
+    #[test]
     fn tax_rules_can_be_excluded() {
         let c = conn();
         let food = add_category(&c, "Продукты", "expense").unwrap();
@@ -308,13 +363,13 @@ mod tests {
         create_rule(&c, "2026-01-05", "expense", "KZT", 100_000, Some(food), None, "monthly", None, None, None, None, "2026-03-01").unwrap();
         create_rule(&c, "2026-01-15", "expense", "KZT", 40_000, Some(tax), None, "monthly", None, None, None, None, "2026-03-01").unwrap();
 
-        let with = build(&c, "2026-03-01", false).unwrap();
+        let with = build(&c, "2026-03-01", false, "KZT").unwrap();
         assert_eq!(with.expenses.len(), 2);
         assert_eq!((with.tax_total_minor, with.tax_items), (40_000, 1));
         assert_eq!(with.expense_total, "1\u{a0}400.00");
         assert_eq!(with.net, "-1\u{a0}400.00");
 
-        let without = build(&c, "2026-03-01", true).unwrap();
+        let without = build(&c, "2026-03-01", true, "KZT").unwrap();
         assert_eq!(without.expenses.len(), 1);
         assert!(!without.expenses.iter().any(|i| i.name == "Налоги"));
         assert_eq!(without.expense_total, "1\u{a0}000.00");
@@ -342,7 +397,7 @@ mod tests {
         // кредит 3 500 000 KZT, 14.5%, 24 мес аннуитет
         create_loan(&c, "Ипотека", "KZT", 350_000_000, 1450, "2026-01-15", 24, "annuity").unwrap();
 
-        let cf = build(&c, "2026-03-01", false).unwrap();
+        let cf = build(&c, "2026-03-01", false, "KZT").unwrap();
         assert_eq!(cf.incomes.len(), 1);
         assert_eq!(cf.incomes[0].monthly_minor, 40_000_000);
         assert_eq!(cf.incomes[0].name, "Зарплата");
@@ -373,7 +428,7 @@ mod tests {
         // 365 000.00 под 12% с квартальной выплатой: 120.00 в день, первый ряд — 15.04
         create_deposit(&c, "Квартальный", "KZT", 36_500_000, 1200, "2026-01-15", 12, 3, false, false, None, None, "KZ").unwrap();
 
-        let cf = build(&c, "2026-02-10", false).unwrap();
+        let cf = build(&c, "2026-02-10", false, "KZT").unwrap();
         assert_eq!(cf.passive.len(), 1);
         let p = &cf.passive[0];
         assert_eq!(p.monthly_minor, 28 * 12_000, "февраль: 28 × 120.00");
@@ -382,7 +437,7 @@ mod tests {
         assert_eq!((p.window_from.as_str(), p.window_to.as_str()), ("2026-02-01", "2026-03-01"));
 
         // в месяц выплаты строка становится реальной; окно — с 1-го числа
-        let cf = build(&c, "2026-04-02", false).unwrap();
+        let cf = build(&c, "2026-04-02", false, "KZT").unwrap();
         let p = &cf.passive[0];
         assert!(p.pays_this_month);
         assert_eq!(p.next_payout.as_deref(), Some("2026-04-15"));
@@ -398,11 +453,11 @@ mod tests {
         // срок 3 месяца: первый месяц — с 15.01, последний — до 15.04
         create_deposit(&c, "Короткий", "KZT", 36_500_000, 1200, "2026-01-15", 3, 1, false, false, None, None, "KZ").unwrap();
 
-        let p = &build(&c, "2026-01-20", false).unwrap().passive[0];
+        let p = &build(&c, "2026-01-20", false, "KZT").unwrap().passive[0];
         assert_eq!((p.window_from.as_str(), p.window_to.as_str()), ("2026-01-15", "2026-02-01"));
         assert_eq!(p.monthly_minor, 17 * 12_000);
 
-        let p = &build(&c, "2026-04-02", false).unwrap().passive[0];
+        let p = &build(&c, "2026-04-02", false, "KZT").unwrap().passive[0];
         assert_eq!((p.window_from.as_str(), p.window_to.as_str()), ("2026-04-01", "2026-04-15"));
         assert_eq!(p.monthly_minor, 14 * 12_000);
         assert!(p.pays_this_month, "последние проценты выплачиваются вместе с возвратом");
@@ -414,7 +469,7 @@ mod tests {
         let cat = add_category(&c, "Связь", "expense").unwrap();
         // расписание на 1 вхождение: единственная проводка создаётся сразу — план пуст
         create_rule(&c, "2026-01-05", "expense", "KZT", 5_000_00, Some(cat), None, "monthly", Some(1), None, None, None, "2026-03-01").unwrap();
-        let cf = build(&c, "2026-03-01", false).unwrap();
+        let cf = build(&c, "2026-03-01", false, "KZT").unwrap();
         assert!(cf.expenses.is_empty());
     }
 }
