@@ -291,6 +291,72 @@ fn interest_for(amount: i128, rate_bp: i64, days: i64) -> i128 {
     div_round_half_even(amount * rate_bp as i128 * days as i128, 10_000 * 365)
 }
 
+/// Дней из периода `[a; b)`, попадающих в окно `[from; to)`.
+fn overlap_days(a: NaiveDate, b: NaiveDate, from: NaiveDate, to: NaiveDate) -> i64 {
+    (b.min(to) - a.max(from)).num_days().max(0)
+}
+
+/// Конец очередного периода начисления: 0 в accrual_months — «в конце срока»,
+/// payout_first у ежемесячных вкладов — отсечь до 1-го числа следующего месяца.
+fn period_end(dep: &Deposit, ps: NaiveDate, end: NaiveDate) -> NaiveDate {
+    let mut p = if dep.accrual_months == 0 {
+        end
+    } else if dep.payout_first && dep.accrual_months == 1 {
+        NaiveDate::from_ymd_opt(ps.year(), ps.month(), 1)
+            .and_then(first_of_next_month)
+            .unwrap_or_else(|| add_months(ps, 1))
+    } else {
+        add_months(ps, dep.accrual_months)
+    };
+    if p <= ps {
+        p = add_months(ps, 1); // страховка: вклад с выплатой 1-го числа, открытый 1-го числа
+    }
+    p.min(end)
+}
+
+/// Проценты, накопленные вкладом за окно `[from; to)` — с пополнениями с их
+/// дат и капитализацией. Нужно для «денежного потока»: за первый месяц вклада
+/// окно начинается с даты открытия, за последний — заканчивается датой возврата.
+pub fn accrued_between(conn: &Connection, dep: &Deposit, from: NaiveDate, to: NaiveDate) -> Result<i64> {
+    if to <= from {
+        return Ok(0);
+    }
+    let start = NaiveDate::parse_from_str(&dep.start_date, "%Y-%m-%d")?;
+    let end = end_date_of(start, dep.term_months);
+    let topups = load_topups(conn, dep.id)?;
+
+    let mut base = dep.principal_minor as i128;
+    let mut ps = start;
+    let mut ti = 0usize;
+    let mut total: i128 = 0;
+    let mut no: i64 = 0;
+
+    while ps < end {
+        let pe = period_end(dep, ps, end);
+        let mut period_interest = interest_for(base, dep.rate_bp, (pe - ps).num_days());
+        let mut in_window = interest_for(base, dep.rate_bp, overlap_days(ps, pe, from, to));
+        while ti < topups.len() && topups[ti].0 < pe {
+            let (td, ta) = topups[ti];
+            if td >= ps {
+                period_interest += interest_for(ta, dep.rate_bp, (pe - td).num_days());
+                in_window += interest_for(ta, dep.rate_bp, overlap_days(td, pe, from, to));
+            }
+            base += ta;
+            ti += 1;
+        }
+        total += in_window;
+        if dep.capitalize {
+            base += period_interest;
+        }
+        ps = pe;
+        no += 1;
+        if no > 600 {
+            break; // страховка
+        }
+    }
+    Ok(i64::try_from(total).unwrap_or(i64::MAX))
+}
+
 /// Симуляция графика начислений от открытия до возврата вклада.
 pub fn simulate(conn: &Connection, dep: &Deposit, as_of: &str) -> Result<Vec<AccrualRow>> {
     let as_of = NaiveDate::parse_from_str(as_of, "%Y-%m-%d")?;
@@ -305,23 +371,7 @@ pub fn simulate(conn: &Connection, dep: &Deposit, as_of: &str) -> Result<Vec<Acc
     let mut rows: Vec<AccrualRow> = Vec::new();
 
     while period_start < end {
-        // 0 в accrual_months — «в конце срока»: один период до даты окончания.
-        // payout_first у ежемесячных вкладов — отсечь период до 1-го числа следующего месяца.
-        let mut p_end = if dep.accrual_months == 0 {
-            end
-        } else if dep.payout_first && dep.accrual_months == 1 {
-            NaiveDate::from_ymd_opt(period_start.year(), period_start.month(), 1)
-                .and_then(|d| first_of_next_month(d))
-                .unwrap_or_else(|| add_months(period_start, 1))
-        } else {
-            add_months(period_start, dep.accrual_months)
-        };
-        if p_end <= period_start {
-            p_end = add_months(period_start, 1); // страховка: на 1-м числе открыт вклад с выплатой 1-го числа
-        }
-        if p_end > end {
-            p_end = end;
-        }
+        let p_end = period_end(dep, period_start, end);
         let days = (p_end - period_start).num_days();
 
         // базовые проценты на остаток начала периода + проценты пополнений со своих дат
@@ -721,5 +771,42 @@ mod tests {
         assert_eq!(rows2.iter().map(|r| r.date.as_str()).collect::<Vec<_>>(),
             ["2026-03-01", "2026-04-01", "2026-04-01"]);
         assert_eq!(rows2[0].days, 28);
+    }
+
+    #[test]
+    fn accrued_between_clips_to_opening_and_maturity() {
+        let c = conn();
+        // 365 000.00 под 12% = ровно 120.00 в день (12 000 минорных единиц)
+        let id = create_deposit(&c, "Вклад", "KZT", 36_500_000, 1200, "2026-01-15", 3, 1, false, false).unwrap();
+        let d = all_deposits(&c).unwrap().into_iter().find(|x| x.id == id).unwrap();
+        let day = |a: &str, b: &str| {
+            accrued_between(
+                &c,
+                &d,
+                NaiveDate::parse_from_str(a, "%Y-%m-%d").unwrap(),
+                NaiveDate::parse_from_str(b, "%Y-%m-%d").unwrap(),
+            )
+            .unwrap()
+        };
+        assert_eq!(day("2026-01-15", "2026-02-01"), 17 * 12_000); // первый месяц — с даты открытия
+        assert_eq!(day("2026-02-01", "2026-03-01"), 28 * 12_000); // полный февраль
+        assert_eq!(day("2026-04-01", "2026-04-15"), 14 * 12_000); // последний месяц — до возврата
+        assert_eq!(day("2026-04-15", "2026-05-01"), 0); // после возврата
+
+        // пополнение участвует в окне со своей даты
+        record_topup(&c, id, "2026-02-10", 36_500_000).unwrap();
+        assert_eq!(day("2026-02-01", "2026-03-01"), (28 + 19) * 12_000);
+
+        // капитализация: начисления прошлых периодов тоже работают в новом окне
+        let id2 = create_deposit(&c, "С капитализацией", "KZT", 36_500_000, 1200, "2026-01-01", 6, 1, true, false).unwrap();
+        let d2 = all_deposits(&c).unwrap().into_iter().find(|x| x.id == id2).unwrap();
+        let grown = accrued_between(
+            &c,
+            &d2,
+            NaiveDate::parse_from_str("2026-03-01", "%Y-%m-%d").unwrap(),
+            NaiveDate::parse_from_str("2026-04-01", "%Y-%m-%d").unwrap(),
+        )
+        .unwrap();
+        assert!(grown > 31 * 12_000, "март на выросшей базе: {grown}");
     }
 }

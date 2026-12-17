@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { Amt, today } from "./ui";
+import { Amt, isoToUi, today } from "./ui";
 
 type CfItem = {
   src: string; name: string; schedule: string; currency: string;
   native: string; monthly_minor: number; monthly: string;
+  pays_this_month: boolean; next_payout: string | null;
+  window_from: string; window_to: string;
 };
 type CashFlow = {
-  as_of: string;
+  as_of: string; month_from: string; month_to: string;
   incomes: CfItem[]; passive: CfItem[]; expenses: CfItem[];
   income_total: string; passive_total: string; expense_total: string; net: string;
   warnings: string[];
@@ -26,19 +28,34 @@ const SRC_BADGE: Record<string, { text: string; bg: string; fg: string }> = {
   deposit: { text: "вклад", bg: "#14532d", fg: "#bbf7d0" },
   loan: { text: "кредит", bg: "#7f1d1d", fg: "#fecaca" },
 };
+const tag = (bg: string, fg: string): React.CSSProperties => ({
+  background: bg, color: fg, padding: "1px 8px", borderRadius: 6, fontSize: 11, whiteSpace: "nowrap",
+});
+
+/** Подсказка для строк, где в этом месяце начисление есть, а выплаты нет. */
+function theoryHint(i: CfItem): string {
+  const range = `${isoToUi(i.window_from)} — ${isoToUi(i.window_to)}`;
+  const payout = i.next_payout ? `Ближайшая выплата: ${isoToUi(i.next_payout)}.` : "Выплата — в конце срока.";
+  return `Начисление за ${range} — теоретическое, в этом месяце деньги не приходят. ${payout}`;
+}
 
 function ItemRow({ i, hide }: { i: CfItem; hide: boolean }) {
   const b = SRC_BADGE[i.src] ?? { text: i.src, bg: "#374151", fg: "#e5e7eb" };
   const foreign = i.currency !== "KZT";
+  const theory = !i.pays_this_month;
   return (
-    <div style={{ display: "flex", justifyContent: "space-between", gap: 16, padding: "8px 0", borderBottom: "1px solid #1f2937", alignItems: "baseline" }}>
+    <div title={theory ? theoryHint(i) : undefined} style={{ display: "flex", justifyContent: "space-between", gap: 16, padding: "8px 0", borderBottom: "1px solid #1f2937", alignItems: "baseline", opacity: theory ? 0.72 : 1 }}>
       <div>
         <span style={rowName}>{i.name}</span>{" "}
-        <span style={{ background: b.bg, color: b.fg, padding: "1px 8px", borderRadius: 6, fontSize: 11, whiteSpace: "nowrap" }}>{b.text}</span>
-        <div style={rowMeta}>{i.schedule}</div>
+        <span style={tag(b.bg, b.fg)}>{b.text}</span>{" "}
+        {theory && <span style={tag("#4b5563", "#d1d5db")} title={theoryHint(i)}>теоретически</span>}
+        <div style={rowMeta}>
+          {i.schedule}
+          {theory && i.next_payout && <span style={{ color: "#9ca3af" }}> · выплата {isoToUi(i.next_payout)}</span>}
+        </div>
       </div>
       <div style={{ textAlign: "right" }}>
-        <div style={rowSum}><Amt a={i.monthly} hide={hide} /> ₸</div>
+        <div style={{ ...rowSum, color: theory ? "#9ca3af" : undefined }}><Amt a={i.monthly} hide={hide} /> ₸</div>
         {foreign && <div style={rowMeta}>≈ {hide ? "•••" : i.native} {i.currency}</div>}
       </div>
     </div>
@@ -72,7 +89,9 @@ export function CashFlowTab({ hide }: { hide: boolean }) {
         <button onClick={() => load()} style={{ padding: "6px 12px", borderRadius: 6, border: "1px solid #4b5563", background: "transparent", color: "#e5e7eb", cursor: "pointer" }}>Обновить</button>
       </div>
       <p style={{ fontSize: 12, color: "#6b7280", marginTop: 0, marginBottom: 16 }}>
-        Месячный план: активные расписания регулярных операций, ожидаемые начисления по вкладам (горизонт 12 мес.) и обязательные платежи по кредитам. Иностранные валюты пересчитаны в тенге по курсу НБРК на сегодня.
+        Месячный план: активные расписания регулярных операций, проценты по вкладам за текущий календарный месяц
+        (первый месяц — с даты открытия, последний — до даты возврата) и обязательные платежи по кредитам.
+        Иностранные валюты пересчитаны в тенге по курсу НБРК на сегодня.
       </p>
       {msg && <div style={{ background: "#7f1d1d", color: "#fecaca", padding: 12, borderRadius: 8, marginBottom: 16 }}>{msg}</div>}
       {cf && cf.warnings.length > 0 && (
@@ -111,6 +130,9 @@ export function CashFlowTab({ hide }: { hide: boolean }) {
               </div>
               <div style={{ ...card, marginTop: 16 }}>
                 <h3 style={{ fontSize: 16, color: "#60a5fa", margin: "0 0 8px" }}>Пассивный доход (вклады)</h3>
+                <div style={{ ...rowMeta, marginBottom: 8 }}>
+                  накоплено за {cf.month_from.slice(3, 5)}.{cf.month_from.slice(0, 4)} · серым — теоретические начисления, выплата в этом месяце не придёт
+                </div>
                 {cf.passive.length === 0 && <div style={{ color: "#6b7280", fontSize: 13, padding: "8px 0" }}>Нет открытых вкладов с начислениями</div>}
                 {cf.passive.map((i, k) => <ItemRow key={k} i={i} hide={hide} />)}
               </div>

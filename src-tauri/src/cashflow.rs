@@ -10,8 +10,8 @@ use tauri::State;
 
 use crate::data::list_rules;
 use crate::dates::validate_date;
-use crate::deposits::{all_deposits, simulate};
-use crate::loans::{add_months, all_loans, states_on};
+use crate::deposits::{accrued_between, all_deposits, rate_pct_label, simulate};
+use crate::loans::{all_loans, states_on};
 use crate::money::{div_round_half_even, format_grouped};
 use crate::rates::{self, SCALE};
 use crate::{AppState, Session};
@@ -29,11 +29,21 @@ pub struct CfItem {
     /// ожидаемый месяц в KZT
     pub monthly_minor: i64,
     pub monthly: String,
+    /// деньги придут именно в этом календарном месяце (иначе начисление показываем теоретическим)
+    pub pays_this_month: bool,
+    /// дата ближайшей выплаты/зачисления процентов (для вкладов)
+    pub next_payout: Option<String>,
+    /// окно, за которое посчитана сумма — для подсказки
+    pub window_from: String,
+    pub window_to: String,
 }
 
 #[derive(Serialize)]
 pub struct CashFlow {
     pub as_of: String,
+    /// текущий календарный месяц, за который считается план
+    pub month_from: String,
+    pub month_to: String,
     pub incomes: Vec<CfItem>,
     pub passive: Vec<CfItem>,
     pub expenses: Vec<CfItem>,
@@ -81,12 +91,40 @@ fn parse(d: &str) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()
 }
 
+/// Текущий календарный месяц как окно `[первое числа; первое следующего)`.
+fn month_window(d: NaiveDate) -> (NaiveDate, NaiveDate) {
+    let from = NaiveDate::from_ymd_opt(d.year(), d.month(), 1).unwrap_or(d);
+    let (y, m) = if d.month() == 12 { (d.year() + 1, 1u32) } else { (d.year(), d.month() + 1) };
+    let to = NaiveDate::from_ymd_opt(y, m, 1).unwrap_or(from);
+    (from, to)
+}
+
+fn iso(d: NaiveDate) -> String {
+    d.format("%Y-%m-%d").to_string()
+}
+
 pub fn build(conn: &Connection, as_of: &str) -> Result<CashFlow> {
     validate_date(as_of)?;
     let today = parse(as_of).ok_or_else(|| anyhow!("Некорректная дата"))?;
     let mut warnings: Vec<String> = Vec::new();
     let (mut incomes, mut passive, mut expenses): (Vec<CfItem>, Vec<CfItem>, Vec<CfItem>) =
         (Vec::new(), Vec::new(), Vec::new());
+    let (m_from, m_to) = month_window(today);
+    let (m_from_iso, m_to_iso) = (iso(m_from), iso(m_to));
+    // регулярным расписаниям и кредитам месяц не указывают — они платят по графику
+    let plain = || CfItem {
+        src: String::new(),
+        name: String::new(),
+        schedule: String::new(),
+        currency: String::new(),
+        native: String::new(),
+        monthly_minor: 0,
+        monthly: String::new(),
+        pays_this_month: true,
+        next_payout: None,
+        window_from: m_from_iso.clone(),
+        window_to: m_to_iso.clone(),
+    };
 
     // 1. активные расписания регулярных операций
     for r in list_rules(conn)? {
@@ -118,32 +156,34 @@ pub fn build(conn: &Connection, as_of: &str) -> Result<CashFlow> {
             native: format_grouped(native),
             monthly_minor: monthly,
             monthly: format_grouped(monthly),
+            ..plain()
         };
         if r.kind == "income" { incomes.push(item) } else { expenses.push(item) }
     }
 
-    // 2. вклады: средние начисления на горизонте до 12 месяцев (не дольше срока)
+    // 2. вклады: проценты, накопленные за текущий календарный месяц
     for d in all_deposits(conn)? {
         if d.rate_bp <= 0 {
             continue;
         }
-        let hz = match parse(&d.end_date) {
-            Some(end) if end <= today => continue, // вклад уже закрыт
-            Some(end) => end.min(add_months(today, 12)),
-            None => add_months(today, 12),
-        };
-        let hz_iso = hz.format("%Y-%m-%d").to_string();
-        let rows = simulate(conn, &d, as_of)?;
-        let sum: i64 = rows
-            .iter()
-            .filter(|r| r.date.as_str() > as_of && r.date.as_str() <= hz_iso.as_str())
-            .map(|r| r.interest_minor)
-            .sum();
-        if sum == 0 {
-            continue;
+        let (Some(start), Some(end)) = (parse(&d.start_date), parse(&d.end_date)) else { continue };
+        if end <= today {
+            continue; // вклад уже закрыт
         }
-        let months = ((hz.year() - today.year()) as i64 * 12 + (hz.month() as i64 - today.month() as i64)).max(1);
-        let native = i64::try_from(div_round_half_even(sum as i128, months as i128)).unwrap_or(sum);
+        // первое и последнее «неполные» месяцы считаем по факту: с даты открытия / до даты возврата
+        let (w_from, w_to) = (start.max(m_from), end.min(m_to));
+        let native = accrued_between(conn, &d, w_from, w_to)?;
+        if native <= 0 {
+            continue; // в этом месяце вклад ещё (или уже) не работает
+        }
+        let rows = simulate(conn, &d, as_of)?;
+        let pays = rows
+            .iter()
+            .any(|r| r.interest_minor > 0 && r.date.as_str() >= m_from_iso.as_str() && r.date.as_str() < m_to_iso.as_str());
+        let next_payout = rows
+            .iter()
+            .find(|r| r.interest_minor > 0 && r.date.as_str() >= as_of)
+            .map(|r| r.date.clone());
         let Some(monthly) = to_kzt(conn, &d.currency, native, as_of)? else {
             warnings.push(format!("Нет курса {}→KZT на {as_of}: вклад «{}» не учтён", d.currency, d.name));
             continue;
@@ -151,11 +191,16 @@ pub fn build(conn: &Connection, as_of: &str) -> Result<CashFlow> {
         passive.push(CfItem {
             src: "deposit".into(),
             name: d.name.clone(),
-            schedule: format!("{}% годовых", crate::deposits::rate_pct_label(d.rate_bp)),
+            schedule: format!("{}% годовых", rate_pct_label(d.rate_bp)),
             currency: d.currency.clone(),
             native: format_grouped(native),
             monthly_minor: monthly,
             monthly: format_grouped(monthly),
+            pays_this_month: pays,
+            next_payout,
+            window_from: iso(w_from),
+            window_to: iso(w_to),
+            ..plain()
         });
     }
 
@@ -173,11 +218,12 @@ pub fn build(conn: &Connection, as_of: &str) -> Result<CashFlow> {
         expenses.push(CfItem {
             src: "loan".into(),
             name: loan.name.clone(),
-            schedule: format!("обязательный платёж • {}% годовых", crate::deposits::rate_pct_label(loan.rate_bp)),
+            schedule: format!("обязательный платёж • {}% годовых", rate_pct_label(loan.rate_bp)),
             currency: loan.currency.clone(),
             native: st.monthly_payment.clone(),
             monthly_minor: monthly,
             monthly: format_grouped(monthly),
+            ..plain()
         });
     }
 
@@ -191,6 +237,8 @@ pub fn build(conn: &Connection, as_of: &str) -> Result<CashFlow> {
     let fmt = |v: i128| format_grouped(i64::try_from(v).unwrap_or(i64::MAX));
     Ok(CashFlow {
         as_of: as_of.to_string(),
+        month_from: m_from_iso.clone(),
+        month_to: m_to_iso.clone(),
         incomes,
         passive,
         expenses,
@@ -272,6 +320,47 @@ mod tests {
         assert_eq!(cf.expense_total, format_grouped(exp_total as i64));
         let net = cf.incomes[0].monthly_minor as i128 + cf.passive[0].monthly_minor as i128 - exp_total;
         assert_eq!(cf.net, format_grouped(net as i64));
+    }
+
+    #[test]
+    fn passive_row_is_theoretical_until_the_payout_month() {
+        let c = conn();
+        // 365 000.00 под 12% с квартальной выплатой: 120.00 в день, первый ряд — 15.04
+        create_deposit(&c, "Квартальный", "KZT", 36_500_000, 1200, "2026-01-15", 12, 3, false, false).unwrap();
+
+        let cf = build(&c, "2026-02-10").unwrap();
+        assert_eq!(cf.passive.len(), 1);
+        let p = &cf.passive[0];
+        assert_eq!(p.monthly_minor, 28 * 12_000, "февраль: 28 × 120.00");
+        assert!(!p.pays_this_month, "в феврале выплата не происходит");
+        assert_eq!(p.next_payout.as_deref(), Some("2026-04-15"));
+        assert_eq!((p.window_from.as_str(), p.window_to.as_str()), ("2026-02-01", "2026-03-01"));
+
+        // в месяц выплаты строка становится реальной; окно — с 1-го числа
+        let cf = build(&c, "2026-04-02").unwrap();
+        let p = &cf.passive[0];
+        assert!(p.pays_this_month);
+        assert_eq!(p.next_payout.as_deref(), Some("2026-04-15"));
+        assert_eq!(p.monthly_minor, 30 * 12_000, "апрель: 30 × 120.00");
+
+        // расписания и кредиты/payments флага не касаются
+        assert!(cf.incomes.iter().all(|i| i.pays_this_month));
+    }
+
+    #[test]
+    fn passive_row_window_follows_opening_and_maturity() {
+        let c = conn();
+        // срок 3 месяца: первый месяц — с 15.01, последний — до 15.04
+        create_deposit(&c, "Короткий", "KZT", 36_500_000, 1200, "2026-01-15", 3, 1, false, false).unwrap();
+
+        let p = &build(&c, "2026-01-20").unwrap().passive[0];
+        assert_eq!((p.window_from.as_str(), p.window_to.as_str()), ("2026-01-15", "2026-02-01"));
+        assert_eq!(p.monthly_minor, 17 * 12_000);
+
+        let p = &build(&c, "2026-04-02").unwrap().passive[0];
+        assert_eq!((p.window_from.as_str(), p.window_to.as_str()), ("2026-04-01", "2026-04-15"));
+        assert_eq!(p.monthly_minor, 14 * 12_000);
+        assert!(p.pays_this_month, "последние проценты выплачиваются вместе с возвратом");
     }
 
     #[test]
