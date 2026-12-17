@@ -1,0 +1,48 @@
+name: build
+
+# Сборка под Windows на родном раннере: SQLCipher берётся из vendored OpenSSL
+# (rusqlite bundled-sqlcipher-vendored-openssl), а это самый капризный кусок
+# кросс-компляции из-под macOS. Здесь же гоняются тесты и tsc, а артефактами
+# уходят и .msi, и .exe.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      # openssl-src собирает asm-вставки, когда видит nasm и perl; без них
+      # падает уже на середине компиляции, поэтому проверяем сразу.
+      - name: Проверить тулчейн vendored OpenSSL
+        shell: bash
+        run: |
+          nasm -v
+          perl -v
+
+      - name: Тесты бэкенда
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+
+      - name: Сборка приложения и установщиков
+        run: |
+          npm ci
+          npm run tauri build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: budgetmaster-windows
+          path: |
+            src-tauri/target/release/bundle/msi/*.msi
+            src-tauri/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error

@@ -501,4 +501,47 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         let _ = fs::remove_dir_all(&d2);
     }
+
+    /// Переезд на другой компьютер: три файла (users.json, база, keys.json) 
+    /// переносят учётку целиком. Ключ паролевой учётки лежит в слоте keys.json
+    /// и ни к какому пути не привязан, так что база открывается на новом месте.
+    #[test]
+    fn account_moves_to_another_machine() {
+        use crate::data::{add_category, add_operation};
+
+        let old = tmp();
+        let (conn, _) = create_account(&old, "kot", Some("secret-pw-1"), RecoverySetup::None).unwrap();
+        let food = add_category(&conn, "Продукты", "expense").unwrap();
+        add_operation(&conn, "2026-11-01", "expense", "KZT", 5_000_00, Some(food), None).unwrap();
+        drop(conn);
+
+        let new = tmp();
+        for f in ["users.json", "budget_user1.db", "budget_user1.keys.json"] {
+            fs::copy(old.join(f), new.join(f)).unwrap();
+        }
+
+        assert_eq!(list_accounts(&new).unwrap()[0].name, "kot");
+        let (conn, _) = open_account(&new, "kot", "secret-pw-1").unwrap();
+        let sum: i64 = conn.query_row("SELECT sum(amount_minor) FROM operations", [], |r| r.get(0)).unwrap();
+        assert_eq!(sum, 5_000_00);
+        drop(conn);
+        assert!(open_account(&new, "kot", "wrong-pw-11").is_err());
+
+        // Учётка без пароля на новом месте не входит (ключа устройства нет),
+        // но код восстановления всё чинит и заодно заводит портативный слот пароля.
+        let (conn, code) = create_account(&old, "bez", None, RecoverySetup::Code).unwrap();
+        let code = code.unwrap();
+        drop(conn);
+        fs::copy(old.join("budget_user2.db"), new.join("budget_user2.db")).unwrap();
+        fs::copy(old.join("budget_user2.keys.json"), new.join("budget_user2.keys.json")).unwrap();
+        fs::copy(old.join("users.json"), new.join("users.json")).unwrap(); // уже с двумя учётками
+        assert!(open_account(&new, "bez", "").is_err());
+        drop(recover_account(&new, "bez", &code, "new-pw-1234").unwrap());
+        let (conn, _) = open_account(&new, "bez", "new-pw-1234").unwrap();
+        let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, crate::db::LATEST_VERSION, "база открылась и промигрировалась на новом месте");
+        drop(conn);
+        let _ = fs::remove_dir_all(&old);
+        let _ = fs::remove_dir_all(&new);
+    }
 }
