@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 export const RED = "#c00";
 export const DRAFT_BG = "#fff1a8";
@@ -29,16 +29,146 @@ export function formatInput(raw: string): string {
   return (neg ? "-" : "") + t;
 }
 
+/** Курсор в отформатированной сумме: сохраняем то же число цифр до курсора.
+ *  `raw`/`caretIn` — строка и курсор до форматирования, `out` — после. */
+export function caretForFormatted(raw: string, caretIn: number, out: string): number {
+  const digits = raw.slice(0, caretIn).replace(/\D/g, "").length;
+  let pos = 0, seen = 0;
+  for (const ch of out) {
+    if (seen === digits) break;
+    if (ch >= "0" && ch <= "9") seen++;
+    pos++;
+  }
+  if (pos < out.length && out[pos] === "\u00a0") pos++; // не ставить курсор сразу перед разделителем тысяч
+  return pos;
+}
+
+const SEP = "\u00a0";
+
 export function AmountInput(props: { value: string; onChange: (v: string) => void; placeholder?: string }) {
+  const ref = useRef<HTMLInputElement>(null);
+  const latest = useRef(props);
+  latest.current = props;
+  // каретку ставим и на коммитах: React (восстановление controlled-состояния)
+  // может переставить значение после нашего обработчика
+  const want = useRef<{ text: string; pos: number } | null>(null);
+
+  useLayoutEffect(() => {
+    const el = ref.current, w = want.current;
+    if (!el || !w) return;
+    if (el.value !== w.text) { want.current = null; return; }
+    if (el.selectionStart !== w.pos) el.setSelectionRange(w.pos, w.pos);
+  });
+
+  // Правки делаем сами на beforeinput с preventDefault: так движок (WebKit
+  // восстанавливает своё выделение после input, Blink — после коммита React)
+  // вообще не успевает утащить курсор в начало.
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+
+    const commit = (next: string, caretIn: number) => {
+      const out = formatInput(next);
+      const pos = caretForFormatted(next, caretIn, out);
+      el.value = out;
+      el.setSelectionRange(pos, pos);
+      want.current = { text: out, pos };
+      latest.current.onChange(out);
+    };
+
+    const onBeforeInput = (e: Event) => {
+      const ev = e as InputEvent;
+      const v = el.value;
+      const s0 = el.selectionStart ?? v.length;
+      const e0 = el.selectionEnd ?? s0;
+      const typed = ev.data ?? "";
+      switch (ev.inputType) {
+        case "insertText":
+        case "insertFromPaste":
+        case "insertFromDrop":
+          if (!/^[\d\s.,\u00a0-]*$/.test(typed)) return; // экранные клавиатуры и пр. — пусть как есть
+          ev.preventDefault();
+          commit(v.slice(0, s0) + typed + v.slice(e0), s0 + typed.length);
+          return;
+        case "deleteByCut":
+          ev.preventDefault();
+          commit(v.slice(0, s0) + v.slice(e0), s0);
+          return;
+        case "deleteContentBackward":
+        case "deleteWordBackward":
+        case "deleteContentForward":
+        case "deleteWordForward": {
+          if (s0 !== e0) { ev.preventDefault(); commit(v.slice(0, s0) + v.slice(e0), s0); return; }
+          let a = s0, b = e0;
+          const back = ev.inputType.endsWith("Backward");
+          const step = back ? -1 : 1;
+          while (v[a] === SEP) a += step; // разделитель не удаляем — он «воздух»
+          if (back) a = Math.max(0, a - 1);
+          else b = Math.min(v.length, b + 1);
+          ev.preventDefault();
+          commit(v.slice(0, a) + v.slice(b), a);
+          return;
+        }
+        default: // IME, автозаполнение, отмена/повтор — отдаём движку, переформируем в onChange
+      }
+    };
+
+    const onBlur = () => { want.current = null; };
+    const onMove = () => { want.current = null; };
+
+    el.addEventListener("beforeinput", onBeforeInput);
+    el.addEventListener("blur", onBlur);
+    el.addEventListener("pointerdown", onMove);
+    el.addEventListener("keyup", onMove);
+    return () => {
+      el.removeEventListener("beforeinput", onBeforeInput);
+      el.removeEventListener("blur", onBlur);
+      el.removeEventListener("pointerdown", onMove);
+      el.removeEventListener("keyup", onMove);
+    };
+  }, []);
+
   return (
     <input
+      ref={ref}
       inputMode="numeric"
       placeholder={props.placeholder ?? "Сумма"}
       value={props.value}
-      onChange={(e) => props.onChange(formatInput(e.target.value))}
+      onChange={(e) => {
+        // резервный путь: IME, автозаполнение, вставка из меню — то, что не
+        // перехвачено beforeinput. Каретку тут не угадываем: ставим в конец.
+        const el = e.currentTarget;
+        const out = formatInput(el.value);
+        if (out !== el.value) {
+          el.value = out;
+          el.setSelectionRange(out.length, out.length);
+          want.current = { text: out, pos: out.length };
+        }
+        props.onChange(out);
+      }}
       style={{ textAlign: "right" }}
     />
   );
+}
+
+//** Ставка из базисных пунктов в человекочитаемый вид: 1450 -> "14,5", 1200 -> "12", 1455 -> "14,55". */
+export function formatPct(bp: number): string {
+  const v = bp / 100;
+  return (Number.isInteger(v) ? String(v) : v.toFixed(2).replace(/0+$/, "").replace(/\.$/, "")).replace(".", ",");
+}
+
+/** Ввод ставки: цифры и одна запятая, до двух знаков после неё: "14,5", "12", "0,01". */
+export function formatRateInput(raw: string): string {
+  let t = raw.replace(/[.,]/g, ",").replace(/,{2,}/g, ",").replace(/[^\d,]/g, "");
+  const i = t.indexOf(",");
+  if (i >= 0) t = t.slice(0, i + 1) + t.slice(i + 1).replace(/,/g, "").slice(0, 2);
+  return t;
+}
+
+/** Ставка из поля ("14,5" / "14.5") -> базисные пункты; пусто или мусор -> 0. */
+export function parseRateBps(v: string): number {
+  const n = Number.parseFloat(v.replace(",", "."));
+  return Number.isFinite(n) ? Math.round(n * 100) : 0;
 }
 
 /** Сумма без копеек: отрицательные красным; при скрытии суммы цвет не показывается. */

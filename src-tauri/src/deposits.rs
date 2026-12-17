@@ -1,11 +1,13 @@
 //! Вклады (депозиты): хранение в БД учёток, CRUD, пополнения и расчёт
 //! графика начислений на дату. Проценты простые по фактическим дням
-//! (ставка годовых, база 365), раз в accrual_months: капитализацией
-//! (в тело) или выплатой (на руки). Пополнения дают проценты со своей даты
-//! до конца периода; удаление пополнения откатывает пересчёт.
+//! (ставка годовых, база 365), раз в accrual_months (0 — одно начисление
+//! в конце срока): капитализацией (в тело) или выплатой (на руки);
+//! payout_first у ежемесячных вкладов режет периоды до 1-го числа.
+//! Пополнения дают проценты со своей даты до конца периода; удаление
+//! пополнения откатывает пересчёт.
 
 use anyhow::{bail, Result};
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use rusqlite::{params, Connection};
 use serde::Serialize;
 use tauri::State;
@@ -28,6 +30,8 @@ pub struct Deposit {
     pub term_months: i64,
     pub accrual_months: i64,
     pub capitalize: bool,
+    /// выплачивать проценты 1-го числа каждого месяца (для ежемесячного начисления)
+    pub payout_first: bool,
     pub end_date: String,
 }
 
@@ -90,10 +94,10 @@ fn clean_name(name: &str) -> Result<String> {
 }
 
 fn check_accrual(accrual_months: i64) -> Result<()> {
-    if matches!(accrual_months, 1 | 3 | 6 | 12) {
+    if matches!(accrual_months, 0 | 1 | 3 | 6 | 12) {
         Ok(())
     } else {
-        bail!("Период начисления: 1, 3, 6 или 12 месяцев")
+        bail!("Период начисления: месяц, 3, 6, 12 месяцев или в конце срока")
     }
 }
 
@@ -101,9 +105,32 @@ fn end_date_of(start: NaiveDate, term_months: i64) -> NaiveDate {
     add_months(start, term_months)
 }
 
+/// Ставка в процентах с дробным значением без лишних нулей: 1450 -> "14,5", 1200 -> "12".
+pub fn rate_pct_label(rate_bp: i64) -> String {
+    let rub = rate_bp / 100;
+    let frac = rate_bp % 100;
+    if frac == 0 {
+        format!("{rub}")
+    } else if frac % 10 == 0 {
+        format!("{rub},{}", frac / 10)
+    } else {
+        format!("{rub},{frac:02}")
+    }
+}
+
+/// Первое число месяца, следующего за `d`.
+fn first_of_next_month(d: NaiveDate) -> Option<NaiveDate> {
+    let (y, m) = if d.month() == 12 {
+        (d.year() + 1, 1u32)
+    } else {
+        (d.year(), d.month() + 1)
+    };
+    NaiveDate::from_ymd_opt(y, m, 1)
+}
+
 pub fn all_deposits(conn: &Connection) -> Result<Vec<Deposit>> {
     let mut st = conn.prepare(
-        "SELECT id, name, currency, principal_minor, rate_bp, start_date, term_months, accrual_months, capitalize
+        "SELECT id, name, currency, principal_minor, rate_bp, start_date, term_months, accrual_months, capitalize, payout_first
          FROM deposits ORDER BY id",
     )?;
     let rows = st.query_map([], |r| {
@@ -124,6 +151,7 @@ pub fn all_deposits(conn: &Connection) -> Result<Vec<Deposit>> {
             term_months: term,
             accrual_months: r.get(7)?,
             capitalize: r.get::<_, i64>(8)? != 0,
+            payout_first: r.get::<_, i64>(9)? != 0,
             end_date: end,
         })
     })?;
@@ -141,13 +169,14 @@ pub fn create_deposit(
     term_months: i64,
     accrual_months: i64,
     capitalize: bool,
+    payout_first: bool,
 ) -> Result<i64> {
     let name = clean_name(name)?;
     check_deposit_fields(currency, principal_minor, rate_bp, start_date, term_months, accrual_months)?;
     conn.execute(
-        "INSERT INTO deposits(name, currency, principal_minor, rate_bp, start_date, term_months, accrual_months, capitalize)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
-        params![name, currency, principal_minor, rate_bp, start_date, term_months, accrual_months, capitalize as i64],
+        "INSERT INTO deposits(name, currency, principal_minor, rate_bp, start_date, term_months, accrual_months, capitalize, payout_first)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+        params![name, currency, principal_minor, rate_bp, start_date, term_months, accrual_months, capitalize as i64, payout_first as i64],
     )?;
     Ok(conn.last_insert_rowid())
 }
@@ -177,14 +206,15 @@ pub fn edit_deposit(
     term_months: i64,
     accrual_months: i64,
     capitalize: bool,
+    payout_first: bool,
 ) -> Result<()> {
     let name = clean_name(name)?;
     check_deposit_fields(currency, principal_minor, rate_bp, start_date, term_months, accrual_months)?;
     let t: i64 = conn.query_row("SELECT COUNT(*) FROM deposit_topups WHERE deposit_id = ?1", params![id], |r| r.get(0))?;
     if t > 0 { bail!("Есть пополнения — сначала удалите их, тогда можно менять параметры") }
     let n = conn.execute(
-        "UPDATE deposits SET name=?1, currency=?2, principal_minor=?3, rate_bp=?4, start_date=?5, term_months=?6, accrual_months=?7, capitalize=?8 WHERE id=?9",
-        params![name, currency, principal_minor, rate_bp, start_date, term_months, accrual_months, capitalize as i64, id],
+        "UPDATE deposits SET name=?1, currency=?2, principal_minor=?3, rate_bp=?4, start_date=?5, term_months=?6, accrual_months=?7, capitalize=?8, payout_first=?9 WHERE id=?10",
+        params![name, currency, principal_minor, rate_bp, start_date, term_months, accrual_months, capitalize as i64, payout_first as i64, id],
     )?;
     if n == 0 { bail!("Вклад не найден") }
     Ok(())
@@ -275,7 +305,20 @@ pub fn simulate(conn: &Connection, dep: &Deposit, as_of: &str) -> Result<Vec<Acc
     let mut rows: Vec<AccrualRow> = Vec::new();
 
     while period_start < end {
-        let mut p_end = add_months(period_start, dep.accrual_months);
+        // 0 в accrual_months — «в конце срока»: один период до даты окончания.
+        // payout_first у ежемесячных вкладов — отсечь период до 1-го числа следующего месяца.
+        let mut p_end = if dep.accrual_months == 0 {
+            end
+        } else if dep.payout_first && dep.accrual_months == 1 {
+            NaiveDate::from_ymd_opt(period_start.year(), period_start.month(), 1)
+                .and_then(|d| first_of_next_month(d))
+                .unwrap_or_else(|| add_months(period_start, 1))
+        } else {
+            add_months(period_start, dep.accrual_months)
+        };
+        if p_end <= period_start {
+            p_end = add_months(period_start, 1); // страховка: на 1-м числе открыт вклад с выплатой 1-го числа
+        }
         if p_end > end {
             p_end = end;
         }
@@ -364,8 +407,9 @@ pub fn state_at(conn: &Connection, dep: &Deposit, as_of: &str) -> Result<Deposit
         params![dep.id, as_of.format("%Y-%m-%d").to_string()],
         |r| r.get(0),
     ).unwrap_or(0);
-    // следующий ряд начисления — первый плановый, не считая финального ряда возврата
-    let next = rows[..rows.len() - 1].iter().find(|r| r.status == "plan").map(|r| r.date.clone()).unwrap_or_default();
+    // следующий ряд начисления — первый плановый (последний ряд возврата имеет
+    // нулевое начисление, и дата next_accrual_date от него не показывается)
+    let next = rows.iter().find(|r| r.status == "plan").map(|r| r.date.clone()).unwrap_or_default();
 
     Ok(DepositState {
         deposit_id: dep.id,
@@ -429,8 +473,9 @@ pub async fn add_deposit(
     term_months: i64,
     accrual_months: i64,
     capitalize: bool,
+    payout_first: bool,
 ) -> Result<i64, String> {
-    with_conn(&state, |c| create_deposit(c, &name, &currency, parse_amount(&amount)?, rate_bps, &start_date, term_months, accrual_months, capitalize))
+    with_conn(&state, |c| create_deposit(c, &name, &currency, parse_amount(&amount)?, rate_bps, &start_date, term_months, accrual_months, capitalize, payout_first))
 }
 
 #[tauri::command]
@@ -451,8 +496,9 @@ pub async fn update_deposit(
     term_months: i64,
     accrual_months: i64,
     capitalize: bool,
+    payout_first: bool,
 ) -> Result<(), String> {
-    with_conn(&state, |c| edit_deposit(c, id, &name, &currency, parse_amount(&amount)?, rate_bps, &start_date, term_months, accrual_months, capitalize))
+    with_conn(&state, |c| edit_deposit(c, id, &name, &currency, parse_amount(&amount)?, rate_bps, &start_date, term_months, accrual_months, capitalize, payout_first))
 }
 
 #[tauri::command]
@@ -493,21 +539,21 @@ mod tests {
     }
 
     fn dep(c: &Connection) -> Deposit {
-        let id = create_deposit(c, "Вклад", "KZT", 36_500_000, 1200, "2026-01-15", 3, 1, true).unwrap();
+        let id = create_deposit(c, "Вклад", "KZT", 36_500_000, 1200, "2026-01-15", 3, 1, true, false).unwrap();
         all_deposits(c).unwrap().into_iter().find(|d| d.id == id).unwrap()
     }
 
     #[test]
     fn crud_and_validation() {
         let c = conn();
-        let id = create_deposit(&c, "Вклад", "KZT", 36_500_000, 1200, "2026-01-15", 3, 1, true).unwrap();
+        let id = create_deposit(&c, "Вклад", "KZT", 36_500_000, 1200, "2026-01-15", 3, 1, true, false).unwrap();
         assert_eq!(all_deposits(&c).unwrap().len(), 1);
-        assert!(create_deposit(&c, "", "KZT", 100, 0, "2026-01-15", 3, 1, true).is_err()); // имя
-        assert!(create_deposit(&c, "X", "GBP", 100, 0, "2026-01-15", 3, 1, true).is_err()); // валюта
-        assert!(create_deposit(&c, "X", "KZT", 0, 0, "2026-01-15", 3, 1, true).is_err()); // сумма
-        assert!(create_deposit(&c, "X", "KZT", 100, 0, "2026-01-15", 3, 2, true).is_err()); // период начисления
-        assert!(create_deposit(&c, "X", "KZT", 100, 0, "2026-13-15", 3, 1, true).is_err()); // дата
-        assert!(create_deposit(&c, "X", "KZT", 100, 0, "2026-01-15", 0, 1, true).is_err()); // срок
+        assert!(create_deposit(&c, "", "KZT", 100, 0, "2026-01-15", 3, 1, true, false).is_err()); // имя
+        assert!(create_deposit(&c, "X", "GBP", 100, 0, "2026-01-15", 3, 1, true, false).is_err()); // валюта
+        assert!(create_deposit(&c, "X", "KZT", 0, 0, "2026-01-15", 3, 1, true, false).is_err()); // сумма
+        assert!(create_deposit(&c, "X", "KZT", 100, 0, "2026-01-15", 3, 2, true, false).is_err()); // период начисления
+        assert!(create_deposit(&c, "X", "KZT", 100, 0, "2026-13-15", 3, 1, true, false).is_err()); // дата
+        assert!(create_deposit(&c, "X", "KZT", 100, 0, "2026-01-15", 0, 1, true, false).is_err()); // срок
         let d = all_deposits(&c).unwrap().into_iter().find(|x| x.id == id).unwrap();
         assert_eq!(d.end_date, "2026-04-15");
         remove_deposit(&c, id).unwrap();
@@ -517,19 +563,19 @@ mod tests {
     #[test]
     fn edit_deposit_allowed_only_without_topups() {
         let c = conn();
-        let id = create_deposit(&c, "Вклад", "KZT", 36_500_000, 1200, "2026-01-15", 3, 1, true).unwrap();
-        edit_deposit(&c, id, "Long", "USD", 73_000_000, 900, "2026-02-15", 6, 3, false).unwrap();
+        let id = create_deposit(&c, "Вклад", "KZT", 36_500_000, 1200, "2026-01-15", 3, 1, true, false).unwrap();
+        edit_deposit(&c, id, "Long", "USD", 73_000_000, 900, "2026-02-15", 6, 3, false, false).unwrap();
         let d = all_deposits(&c).unwrap().into_iter().find(|x| x.id == id).unwrap();
         assert_eq!((d.name.as_str(), d.currency.as_str(), d.principal_minor, d.rate_bp, d.accrual_months, d.capitalize, d.end_date.as_str()),
             ("Long", "USD", 73_000_000, 900, 3, false, "2026-08-15"));
 
         record_topup(&c, id, "2026-03-01", 10_000_000).unwrap();
-        let err = edit_deposit(&c, id, "X", "KZT", 100, 0, "2026-01-15", 3, 1, true).unwrap_err().to_string();
+        let err = edit_deposit(&c, id, "X", "KZT", 100, 0, "2026-01-15", 3, 1, true, false).unwrap_err().to_string();
         assert!(err.contains("пополнения"), "{err}");
         remove_topup(&c, topups_for(&c, id).unwrap()[0].id).unwrap();
-        edit_deposit(&c, id, "Можно", "KZT", 100, 0, "2026-01-15", 3, 1, true).unwrap();
-        assert!(edit_deposit(&c, 999, "X", "KZT", 100, 0, "2026-01-15", 3, 1, true).is_err());
-        assert!(edit_deposit(&c, id, "X", "KZT", 100, 0, "2026-01-15", 3, 5, true).is_err()); // период начисления
+        edit_deposit(&c, id, "Можно", "KZT", 100, 0, "2026-01-15", 3, 1, true, false).unwrap();
+        assert!(edit_deposit(&c, 999, "X", "KZT", 100, 0, "2026-01-15", 3, 1, true, false).is_err());
+        assert!(edit_deposit(&c, id, "X", "KZT", 100, 0, "2026-01-15", 3, 5, true, false).is_err()); // период начисления
     }
 
     #[test]
@@ -556,7 +602,7 @@ mod tests {
     #[test]
     fn payout_mode_balance_unchanged() {
         let c = conn();
-        let id = create_deposit(&c, "С выплатой", "KZT", 30_000_000, 1200, "2026-01-01", 12, 12, false).unwrap();
+        let id = create_deposit(&c, "С выплатой", "KZT", 30_000_000, 1200, "2026-01-01", 12, 12, false, false).unwrap();
         let rows = schedule_for(&c, id, "2026-06-01").unwrap();
         assert_eq!(rows.len(), 2);
         // 365 дней на 300к, 12% = ровно 36 000.00
@@ -625,9 +671,55 @@ mod tests {
     #[test]
     fn zero_rate_gives_no_interest() {
         let c = conn();
-        let id = create_deposit(&c, "Без процентов", "KZT", 100_000_00, 0, "2026-01-01", 6, 1, true).unwrap();
+        let id = create_deposit(&c, "Без процентов", "KZT", 100_000_00, 0, "2026-01-01", 6, 1, true, false).unwrap();
         let rows = schedule_for(&c, id, "2026-07-01").unwrap();
         assert!(rows.iter().all(|r| r.interest_minor == 0));
         assert_eq!(rows.last().unwrap().payout_minor, 100_000_00);
+    }
+
+    #[test]
+    fn rate_pct_label_keeps_fraction() {
+        assert_eq!(rate_pct_label(1200), "12");
+        assert_eq!(rate_pct_label(1450), "14,5");
+        assert_eq!(rate_pct_label(1455), "14,55");
+        assert_eq!(rate_pct_label(8), "0,08");
+    }
+
+    #[test]
+    fn accrual_at_term_end_is_single_period() {
+        let c = conn();
+        // accrual_months = 0 — «в конце срока»: одно начисление на дату окончания
+        let id = create_deposit(&c, "До конца срока", "KZT", 36_500_000, 1200, "2026-01-01", 12, 0, false, false).unwrap();
+        let d = all_deposits(&c).unwrap().into_iter().find(|x| x.id == id).unwrap();
+        assert_eq!(d.accrual_months, 0);
+        let rows = schedule_for(&c, id, "2026-06-01").unwrap();
+        assert_eq!(rows.len(), 2); // начисление + возврат, оба на 2027-01-01
+        assert_eq!(rows[0].date, "2027-01-01");
+        assert_eq!(rows[0].days, 365);
+        assert_eq!(rows[0].payout_minor, rows[0].interest_minor);
+        assert_eq!(rows[1].payout_minor, 36_500_000);
+        let s = state_at(&c, &d, "2026-06-01").unwrap();
+        assert_eq!(s.next_accrual_date, "2027-01-01");
+    }
+
+    #[test]
+    fn payout_first_aligns_periods_to_first_of_month() {
+        let c = conn();
+        // вклад открыт 15.01, выплата 1-го числа: первый период 15.01..01.02, далее по месяцам
+        let id = create_deposit(&c, "Кошелёк", "KZT", 36_500_000, 1200, "2026-01-15", 3, 1, true, true).unwrap();
+        let rows = schedule_for(&c, id, "2026-01-20").unwrap();
+        assert_eq!(rows.iter().map(|r| r.date.as_str()).collect::<Vec<_>>(),
+            ["2026-02-01", "2026-03-01", "2026-04-01", "2026-04-15", "2026-04-15"]);
+        // начисление 17 дней: 365 000 * 12% * 17/365 = 2 040.00
+        assert_eq!(rows[0].days, 17);
+        assert_eq!(rows[0].interest_minor, 204_000);
+        // возврат вклада в конце срока — последний ряд
+        assert_eq!(rows[4].payout_minor, rows[3].balance_after_minor);
+        // вклад, открытый ровно 1-го числа: периоды с 1-го по 1-е
+        let id2 = create_deposit(&c, "С 1-го числа", "KZT", 36_500_000, 1200, "2026-02-01", 2, 1, true, true).unwrap();
+        let rows2 = schedule_for(&c, id2, "2026-02-05").unwrap();
+        assert_eq!(rows2.iter().map(|r| r.date.as_str()).collect::<Vec<_>>(),
+            ["2026-03-01", "2026-04-01", "2026-04-01"]);
+        assert_eq!(rows2[0].days, 28);
     }
 }

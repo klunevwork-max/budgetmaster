@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { DateText, DeleteButton, today } from "./ui";
+import { DateText, DeleteButton, formatPct, today } from "./ui";
 
 const CURRENCIES = ["KZT", "USD", "EUR", "RUB"];
 const REGIONS = [{ v: "KZ", t: "Казахстан" }, { v: "RU", t: "Россия" }];
@@ -232,7 +232,7 @@ export function AccountsNewTab() {
                   {l.is_tax && <span style={{ marginRight: 6, padding: "2px 6px", background: "#fee2e2", color: "#b91c1c", borderRadius: 4, fontSize: 11, fontWeight: 600 }}>Налог</span>}
                   {l.is_deposit ? (
                     <span>
-                      Депозит <b>{(l.interest_rate_bps / 100).toFixed(2)}%</b><br/>
+                      Депозит <b>{formatPct(l.interest_rate_bps)}%</b><br/>
                       <small style={{ color: "#6b7280" }}>
                         с {l.deposit_start_date ?? "—"} {l.deposit_end_date ? `до ${l.deposit_end_date}` : "(бессрочно)"} · {l.deposit_payout_mode === "at_maturity" ? "в конце" : "ежемесячно"}
                       </small>
@@ -251,7 +251,7 @@ export function AccountsNewTab() {
                       setCurrency(l.currency);
                       setIsDeposit(l.is_deposit);
                       setIsTax(l.is_tax);
-                      setInterestRate(l.is_deposit ? (l.interest_rate_bps / 100).toString() : "");
+                      setInterestRate(l.is_deposit ? formatPct(l.interest_rate_bps) : "");
                       setDepositStartDate(l.deposit_start_date ?? today());
                       setDepositEndDate(l.deposit_end_date ?? "");
                       setDepositPayoutMode(l.deposit_payout_mode ?? "monthly");

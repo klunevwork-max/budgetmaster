@@ -4,7 +4,7 @@ use std::path::Path;
 
 use crate::kdf::key_pragma;
 
-pub const LATEST_VERSION: i64 = 12;
+pub const LATEST_VERSION: i64 = 13;
 
 pub fn open_with_key(path: &Path, key: &[u8; 32], salt: &[u8; 16]) -> Result<Connection> {
     let conn = Connection::open(path)?;
@@ -115,6 +115,65 @@ pub fn migrate(conn: &Connection) -> Result<()> {
             if cols.iter().any(|c| c == col) {
                 let _ = conn.execute(&format!("ALTER TABLE categories DROP COLUMN {col}"), []);
             }
+        }
+        let sql = format!("BEGIN;\nPRAGMA user_version = {LATEST_VERSION};\nCOMMIT;");
+        if let Err(e) = conn.execute_batch(&sql) { let _ = conn.execute_batch("ROLLBACK;"); return Err(e.into()); }
+    }
+    if v < 13 {
+        // Вклады: начисление «в конце срока» (accrual_months = 0) и флаг выплаты
+        // процентов 1-го числа каждого месяца. CHECK старой колонки не допускает 0,
+        // поэтому пересоздаём таблицу с новой формой (данные сохраняются;
+        // пополнения — во временную таблицу, т.к. DROP идёт с каскадом).
+        let cols = columns_of(conn, "deposits")?;
+        if !cols.is_empty() {
+            if !cols.iter().any(|c| c == "payout_first") {
+                let _ = conn.execute("ALTER TABLE deposits ADD COLUMN payout_first INTEGER NOT NULL DEFAULT 0 CHECK (payout_first IN (0,1))", []);
+            }
+            let rebuilt = r#"
+CREATE TABLE deposits_v13 (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    name            TEXT NOT NULL,
+    currency        TEXT NOT NULL CHECK (currency IN ('KZT','USD','EUR','RUB')),
+    principal_minor INTEGER NOT NULL CHECK (principal_minor > 0),
+    rate_bp         INTEGER NOT NULL CHECK (rate_bp >= 0 AND rate_bp <= 100000),
+    start_date      TEXT NOT NULL CHECK (start_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+    term_months     INTEGER NOT NULL CHECK (term_months BETWEEN 1 AND 600),
+    accrual_months  INTEGER NOT NULL CHECK (accrual_months IN (0,1,3,6,12)),
+    capitalize      INTEGER NOT NULL DEFAULT 1 CHECK (capitalize IN (0,1)),
+    payout_first    INTEGER NOT NULL DEFAULT 0 CHECK (payout_first IN (0,1)),
+    created_at      TEXT NOT NULL DEFAULT (datetime('now'))
+);
+INSERT INTO deposits_v13(id, name, currency, principal_minor, rate_bp, start_date, term_months, accrual_months, capitalize, payout_first, created_at)
+    SELECT id, name, currency, principal_minor, rate_bp, start_date, term_months, accrual_months, capitalize, COALESCE(payout_first, 0), created_at FROM deposits;
+-- архив пополнений без внешних ключей: DROP TABLE deposits иначе снёс бы детей по каскаду
+CREATE TABLE deposit_topups_bak (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    deposit_id   INTEGER NOT NULL,
+    date         TEXT NOT NULL,
+    amount_minor INTEGER NOT NULL,
+    created_at   TEXT
+);
+INSERT INTO deposit_topups_bak(id, deposit_id, date, amount_minor, created_at)
+    SELECT id, deposit_id, date, amount_minor, created_at FROM deposit_topups;
+DROP TABLE deposit_topups;
+DROP TABLE deposits;
+ALTER TABLE deposits_v13 RENAME TO deposits;
+CREATE TABLE deposit_topups (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    deposit_id   INTEGER NOT NULL REFERENCES deposits(id) ON DELETE CASCADE,
+    date         TEXT NOT NULL CHECK (date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+    amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
+    created_at   TEXT NOT NULL DEFAULT (datetime('now'))
+);
+INSERT INTO deposit_topups(id, deposit_id, date, amount_minor, created_at)
+    SELECT id, deposit_id, date, amount_minor, created_at FROM deposit_topups_bak;
+DROP TABLE deposit_topups_bak;
+CREATE INDEX IF NOT EXISTS idx_topup_deposit ON deposit_topups(deposit_id);
+"#;
+            // порядок в SQL важен: детей отцепляем до DROP TABLE deposits, иначе каскад
+            // снёс бы пополнения; всё в одной транзакции — при сбое не остаётся полуживой схемы
+            let rebuilt = format!("BEGIN;\n{rebuilt}\nCOMMIT;");
+            conn.execute_batch(&rebuilt)?;
         }
         let sql = format!("BEGIN;\nPRAGMA user_version = {LATEST_VERSION};\nCOMMIT;");
         if let Err(e) = conn.execute_batch(&sql) { let _ = conn.execute_batch("ROLLBACK;"); return Err(e.into()); }
@@ -303,7 +362,7 @@ CREATE TABLE IF NOT EXISTS deposits (
     rate_bp         INTEGER NOT NULL CHECK (rate_bp >= 0 AND rate_bp <= 100000),
     start_date      TEXT NOT NULL CHECK (start_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
     term_months     INTEGER NOT NULL CHECK (term_months BETWEEN 1 AND 600),
-    accrual_months  INTEGER NOT NULL CHECK (accrual_months IN (1,3,6,12)),
+    accrual_months  INTEGER NOT NULL CHECK (accrual_months IN (1,3,6,12)), -- v13 расширяет до (0,1,3,6,12)
     capitalize      INTEGER NOT NULL DEFAULT 1 CHECK (capitalize IN (0,1)),
     created_at      TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -406,6 +465,41 @@ mod tests {
         let n: i64 = c.query_row("SELECT count(*) FROM sqlite_master WHERE name IN ('op_rules','idx_op_rule','idx_rule_due')", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 3);
         assert!(columns_of(&c, "operations").unwrap().iter().any(|x| x == "rule_id"));
+        migrate(&c).unwrap();
+        let v: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, LATEST_VERSION);
+    }
+
+    #[test]
+    fn migrate_v13_rebuilds_deposits_and_keeps_data() {
+        let c = Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap();
+        c.execute_batch("PRAGMA user_version = 12;").unwrap();
+        c.execute(
+            "INSERT INTO deposits(name, currency, principal_minor, rate_bp, start_date, term_months, accrual_months, capitalize)
+             VALUES ('Старый','KZT',1000,1200,'2026-01-01',12,3,1)",
+            [],
+        )
+        .unwrap();
+        c.execute("INSERT INTO deposit_topups(deposit_id, date, amount_minor) VALUES (1,'2026-02-01',500)", []).unwrap();
+        migrate(&c).unwrap();
+        let cols = columns_of(&c, "deposits").unwrap();
+        assert!(cols.iter().any(|x| x == "payout_first"), "{cols:?}");
+        let (n, topups): (i64, i64) = c.query_row(
+            "SELECT (SELECT count(*) FROM deposits WHERE name='Старый' AND payout_first=0),
+                    (SELECT count(*) FROM deposit_topups WHERE deposit_id=(SELECT id FROM deposits WHERE name='Старый'))",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+        assert_eq!((n, topups), (1, 1)); // данные и пополнения на месте
+        // новый CHECK принимает начисление «в конце срока» и выплату 1-го числа
+        c.execute(
+            "INSERT INTO deposits(name, currency, principal_minor, rate_bp, start_date, term_months, accrual_months, capitalize, payout_first)
+             VALUES ('До конца','KZT',1000,1200,'2026-01-01',12,0,0,1)",
+            [],
+        )
+        .unwrap();
         migrate(&c).unwrap();
         let v: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!(v, LATEST_VERSION);

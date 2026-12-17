@@ -151,7 +151,7 @@ pub fn build(conn: &Connection, as_of: &str) -> Result<CashFlow> {
         passive.push(CfItem {
             src: "deposit".into(),
             name: d.name.clone(),
-            schedule: format!("{}% годовых", d.rate_bp / 100),
+            schedule: format!("{}% годовых", crate::deposits::rate_pct_label(d.rate_bp)),
             currency: d.currency.clone(),
             native: format_grouped(native),
             monthly_minor: monthly,
@@ -173,7 +173,7 @@ pub fn build(conn: &Connection, as_of: &str) -> Result<CashFlow> {
         expenses.push(CfItem {
             src: "loan".into(),
             name: loan.name.clone(),
-            schedule: "обязательный платёж".into(),
+            schedule: format!("обязательный платёж • {}% годовых", crate::deposits::rate_pct_label(loan.rate_bp)),
             currency: loan.currency.clone(),
             native: st.monthly_payment.clone(),
             monthly_minor: monthly,
@@ -245,7 +245,7 @@ mod tests {
         // подписка 100.00 USD еженедельно → 433.33 USD/мес → ×500 = 216 665.00 KZT/мес
         create_rule(&c, "2026-02-03", "expense", "USD", 10_000, Some(food), None, "weekly", None, None, None, None, "2026-03-01").unwrap();
         // вклад 100 000.00 KZT под 12% с ежемесячной капитализацией
-        create_deposit(&c, "Вклад", "KZT", 10_000_000, 1200, "2026-01-01", 24, 1, true).unwrap();
+        create_deposit(&c, "Вклад", "KZT", 10_000_000, 1200, "2026-01-01", 24, 1, true, false).unwrap();
         // кредит 3 500 000 KZT, 14.5%, 24 мес аннуитет
         create_loan(&c, "Ипотека", "KZT", 350_000_000, 1450, "2026-01-15", 24, "annuity").unwrap();
 
@@ -264,6 +264,8 @@ mod tests {
         assert_eq!(sub.monthly_minor, 21_666_500);
         let loan = cf.expenses.iter().find(|e| e.src == "loan").unwrap();
         assert!(loan.monthly_minor > 15_000_000 && loan.monthly_minor < 20_000_000, "аннуитет: {}", loan.monthly_minor);
+        assert_eq!(loan.schedule, "обязательный платёж • 14,5% годовых");
+        assert_eq!(cf.passive[0].schedule, "12% годовых");
         assert!(cf.warnings.is_empty(), "{:?}", cf.warnings);
 
         let exp_total = cf.expenses.iter().map(|e| e.monthly_minor as i128).sum::<i128>();

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { AmountInput, DateText, DeleteButton, formatInput, today, whole } from "./ui";
+import { AmountInput, DateText, DeleteButton, formatInput, formatPct, formatRateInput, parseRateBps, today, whole } from "./ui";
 
 type Loan = {
   id: number; name: string; currency: string;
@@ -97,14 +97,14 @@ export function LoansTab() {
   const [editId, setEditId] = useState<number | null>(null);
 
   function rateBps(): number {
-    return Math.round((parseFloat(fRate.replace(",", ".")) || 0) * 100);
+    return parseRateBps(fRate);
   }
 
   function startEdit(loan: Loan) {
     setEditId(loan.id); setAdding(true); setMsg("");
     setFName(loan.name); setFCur(loan.currency);
     setFAmount(formatInput(whole(loan.principal)));
-    setFRate(String(loan.rate_bp / 100));
+    setFRate(formatPct(loan.rate_bp));
     setFStart(loan.start_date); setFTerm(String(loan.term_months)); setFKind(loan.kind);
   }
 
@@ -161,7 +161,7 @@ export function LoansTab() {
               <AmountInput value={fAmount} onChange={setFAmount} placeholder="3 500 000" />
             </label>
             <label style={label}>Ставка, %
-              <input style={{ ...input, width: 70 }} inputMode="decimal" placeholder="14,5" value={fRate} onChange={(e) => setFRate(e.target.value)} />
+              <input style={{ ...input, width: 80 }} inputMode="decimal" placeholder="14,5" value={fRate} onChange={(e) => setFRate(formatRateInput(e.target.value))} />
             </label>
             <label style={label}>Дата выдачи
               <DateText value={fStart} onChange={setFStart} style={input} />
@@ -188,7 +188,7 @@ export function LoansTab() {
       <div style={{ display: "grid", gap: "20px" }}>
         {loans.map((loan) => {
           const st = states[loan.id];
-          const ratePercent = (loan.rate_bp / 100).toFixed(2);
+          const ratePercent = formatPct(loan.rate_bp);
           return (
             <div key={loan.id} style={{ background: "#111827", border: "1px solid #374151", borderRadius: "12px", padding: "20px" }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "16px" }}>
@@ -295,7 +295,7 @@ export function LoansTab() {
               <div>
                 <h3 style={{ margin: 0, fontSize: 16 }}>График платежей: {schedLoan.name}</h3>
                 <span style={{ fontSize: 12, color: "#9ca3af" }}>
-                  {whole(schedLoan.principal)} {schedLoan.currency} • {(schedLoan.rate_bp / 100).toFixed(2)}% • {schedLoan.term_months} мес. • {schedLoan.kind === "annuity" ? "аннуитет" : "дифференцированный"}
+                  {whole(schedLoan.principal)} {schedLoan.currency} • {formatPct(schedLoan.rate_bp)}% • {schedLoan.term_months} мес. • {schedLoan.kind === "annuity" ? "аннуитет" : "дифференцированный"}
                 </span>
               </div>
               <button onClick={() => setSchedLoan(null)} style={{ background: "none", border: "none", color: "#9ca3af", fontSize: 18, cursor: "pointer" }}>✕</button>

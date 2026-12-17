@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { AmountInput, DateText, DeleteButton, formatInput, today, whole } from "./ui";
+import { AmountInput, DateText, DeleteButton, formatInput, formatPct, formatRateInput, parseRateBps, today, whole } from "./ui";
 
 type Deposit = {
   id: number; name: string; currency: string;
   principal_minor: number; principal: string;
   rate_bp: number; start_date: string; term_months: number;
-  accrual_months: number; capitalize: boolean; end_date: string;
+  accrual_months: number; capitalize: boolean; payout_first: boolean; end_date: string;
 };
 type DepositState = {
   deposit_id: number;
@@ -57,6 +57,7 @@ export function DepositsTab() {
   const [fTerm, setFTerm] = useState("12");
   const [fAccrual, setFAccrual] = useState("1");
   const [fCap, setFCap] = useState("capitalize");
+  const [fFirst, setFFirst] = useState(false); // выплата процентов 1-го числа (только для ежемесячного начисления)
 
   const [editId, setEditId] = useState<number | null>(null);
 
@@ -110,11 +111,12 @@ export function DepositsTab() {
         name: fName,
         currency: fCur,
         amount: fAmount,
-        rateBps: Math.round((parseFloat(fRate.replace(",", ".")) || 0) * 100),
+        rateBps: parseRateBps(fRate),
         startDate: fStart,
         termMonths: Number(fTerm),
         accrualMonths: Number(fAccrual),
         capitalize: fCap === "capitalize",
+        payoutFirst: fAccrual === "1" && fFirst,
       };
       if (editId === null) await invoke("add_deposit", args);
       else await invoke("update_deposit", { id: editId, ...args });
@@ -126,14 +128,16 @@ export function DepositsTab() {
     setEditId(dep.id); setAdding(true); setMsg("");
     setFName(dep.name); setFCur(dep.currency);
     setFAmount(formatInput(whole(dep.principal)));
-    setFRate(String(dep.rate_bp / 100));
+    setFRate(formatPct(dep.rate_bp));
     setFStart(dep.start_date); setFTerm(String(dep.term_months));
     setFAccrual(String(dep.accrual_months)); setFCap(dep.capitalize ? "capitalize" : "payout");
+    setFFirst(dep.payout_first);
   }
 
   function closeForm() {
     setAdding(false); setEditId(null);
     setFName(""); setFAmount(""); setFRate("");
+    setFAccrual("1"); setFCap("capitalize"); setFFirst(false);
   }
 
   function submitTopup(depId: number) {
@@ -167,7 +171,7 @@ export function DepositsTab() {
               <AmountInput value={fAmount} onChange={setFAmount} placeholder="1 000 000" />
             </label>
             <label style={label}>Ставка, %
-              <input style={{ ...input, width: 70 }} inputMode="decimal" placeholder="14,5" value={fRate} onChange={(e) => setFRate(e.target.value)} />
+              <input style={{ ...input, width: 80 }} inputMode="decimal" placeholder="14,5" value={fRate} onChange={(e) => setFRate(formatRateInput(e.target.value))} />
             </label>
             <label style={label}>Дата открытия
               <DateText value={fStart} onChange={setFStart} style={input} />
@@ -181,6 +185,7 @@ export function DepositsTab() {
                 <option value="3">каждые 3 месяца</option>
                 <option value="6">каждые 6 месяцев</option>
                 <option value="12">раз в год</option>
+                <option value="0">в конце срока</option>
               </select>
             </label>
             <label style={label}>Проценты
@@ -189,10 +194,17 @@ export function DepositsTab() {
                 <option value="payout">Выплата на руки</option>
               </select>
             </label>
+            {fAccrual === "1" && (
+              <label style={{ ...label, flexDirection: "row" as const, alignItems: "center", gap: 8 }}>
+                <input type="checkbox" style={{ width: 16, height: 16 }} checked={fFirst} onChange={(e) => setFFirst(e.target.checked)} />
+                <span>Выплата 1-го числа<br /><span style={{ fontSize: 11, color: "#6b7280" }}>периоды режутся до 1-го числа, как на вкладе кошелька</span></span>
+              </label>
+            )}
             <button style={btnPrimary} onClick={submitAdd}>Сохранить</button>
           </div>
           <p style={{ margin: "10px 0 0 0", fontSize: 12, color: "#6b7280" }}>
             Проценты простые по фактическим дням (база 365). Пополнения начинают приносить проценты со своей даты.
+            «В конце срока» — одно начисление на дату окончания вклада.
           </p>
         </div>
       )}
@@ -204,8 +216,8 @@ export function DepositsTab() {
       <div style={{ display: "grid", gap: "20px" }}>
         {deposits.map((dep) => {
           const st = states[dep.id];
-          const ratePercent = (dep.rate_bp / 100).toFixed(2);
-          const accrualLabel: Record<number, string> = { 1: "ежемесячно", 3: "раз в квартал", 6: "раз в полгода", 12: "раз в год" };
+          const ratePercent = formatPct(dep.rate_bp);
+          const accrualLabel: Record<number, string> = { 0: "в конце срока", 1: "ежемесячно", 3: "раз в квартал", 6: "раз в полгода", 12: "раз в год" };
           const ts = topups[dep.id] ?? [];
           return (
             <div key={dep.id} style={{ background: "#111827", border: "1px solid #374151", borderRadius: "12px", padding: "20px" }}>
@@ -213,7 +225,7 @@ export function DepositsTab() {
                 <div>
                   <h3 style={{ fontSize: "18px", fontWeight: "bold", color: "#f3f4f6", margin: "0 0 4px 0" }}>{dep.name}</h3>
                   <span style={{ fontSize: 13, color: "#9ca3af" }}>
-                    Открыт: {dep.start_date} • До: {dep.end_date} • Срок: {dep.term_months} мес. • Ставка: {ratePercent}% • Начисление: {accrualLabel[dep.accrual_months]} • {dep.capitalize ? "капитализация" : "выплата"}
+                    Открыт: {dep.start_date} • До: {dep.end_date} • Срок: {dep.term_months} мес. • Ставка: {ratePercent}% • Начисление: {accrualLabel[dep.accrual_months] ?? `${dep.accrual_months} мес.`}{dep.payout_first && dep.accrual_months === 1 ? " (1-го числа)" : ""} • {dep.capitalize ? "капитализация" : "выплата"}
                   </span>
                 </div>
                 <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
@@ -308,7 +320,7 @@ export function DepositsTab() {
               <div>
                 <h3 style={{ margin: 0, fontSize: 16 }}>График начислений: {schedDep.name}</h3>
                 <span style={{ fontSize: 12, color: "#9ca3af" }}>
-                  {whole(schedDep.principal)} {schedDep.currency} • {(schedDep.rate_bp / 100).toFixed(2)}% • с {schedDep.start_date} по {schedDep.end_date} • {schedDep.capitalize ? "капитализация" : "выплата процентов"}
+                  {whole(schedDep.principal)} {schedDep.currency} • {formatPct(schedDep.rate_bp)}% • с {schedDep.start_date} по {schedDep.end_date} • {schedDep.capitalize ? "капитализация" : "выплата процентов"}
                 </span>
               </div>
               <button onClick={() => setSchedDep(null)} style={{ background: "none", border: "none", color: "#9ca3af", fontSize: 18, cursor: "pointer" }}>✕</button>

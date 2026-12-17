@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { AmountInput, Amt, DRAFT_BG, DateText, DeleteButton, bar, cell, cellR, formatInput, today, whole } from "./ui";
+import { AmountInput, Amt, DRAFT_BG, DateText, DeleteButton, bar, cell, cellR, formatInput, formatPct, today, whole } from "./ui";
 
 const CURRENCIES = ["KZT", "USD", "EUR", "RUB"];
 const REGIONS = [{ v: "KZ", t: "Казахстан" }, { v: "RU", t: "Россия" }];
@@ -699,7 +699,7 @@ export function LinesTab() {
               <td style={cell}>{l.currency}</td>
               <td style={cell}>
                 {l.is_tax && <span style={{ marginRight: 6, padding: "2px 6px", background: "#eee", borderRadius: 4, fontSize: "11px" }}>Налог</span>}
-                {l.is_deposit ? `Депозит (${(l.interest_rate_bps / 100).toFixed(2)}%)` : "Обычный"}
+                {l.is_deposit ? `Депозит (${formatPct(l.interest_rate_bps)}%)` : "Обычный"}
               </td>
               <td style={cell}>
                 <button
@@ -713,7 +713,7 @@ export function LinesTab() {
                     setCurrency(l.currency);
                     setIsDeposit(l.is_deposit);
                     setIsTax(l.is_tax);
-                    setInterestRate(l.is_deposit ? (l.interest_rate_bps / 100).toString() : "");
+                    setInterestRate(l.is_deposit ? formatPct(l.interest_rate_bps) : "");
                   }}
                 >Изменить</button>{" "}
                 <DeleteButton text="Удалить со всей историей" onConfirm={() => { void act(() => invoke("delete_line", { id: l.id })); }} />

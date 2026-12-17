@@ -778,7 +778,7 @@ mod tests {
             [],
         ).unwrap();
         assert_eq!(latest_activity(&c).unwrap().as_deref(), Some("2026-02-01")); // черновик не считается
-        let dep = create_deposit(&c, "Вклад", "KZT", 10_000_00, 1000, "2026-01-01", 12, 3, true).unwrap();
+        let dep = create_deposit(&c, "Вклад", "KZT", 10_000_00, 1000, "2026-01-01", 12, 3, true, false).unwrap();
         c.execute("INSERT INTO deposit_topups(deposit_id, date, amount_minor) VALUES (?1, '2026-05-10', 5000)", params![dep]).unwrap();
         assert_eq!(latest_activity(&c).unwrap().as_deref(), Some("2026-05-10"));
     }
@@ -804,7 +804,7 @@ mod tests {
             [],
         ).unwrap();
         // вклад 365 000 KZT, 12% годовых, капитализация ежемесячно: 15.02 начислено ровно 3 720.00
-        create_deposit(&c, "Вклад", "KZT", 36_500_000, 1200, "2026-01-15", 3, 1, true).unwrap();
+        create_deposit(&c, "Вклад", "KZT", 36_500_000, 1200, "2026-01-15", 3, 1, true, false).unwrap();
         // кредит 12 000.00 KZT под 0%: платёж 1 000.00 выходит 15.02, плюс гашение 3 000.00 20.02
         let loan_id = create_loan(&c, "Кредит", "KZT", 1_200_000, 0, "2026-01-15", 12, "annuity").unwrap();
         record_repayment(&c, loan_id, "2026-02-20", 300_000, "payment").unwrap();
