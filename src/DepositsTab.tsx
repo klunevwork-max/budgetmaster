@@ -18,7 +18,10 @@ type DepositState = {
   expected_interest_minor: number; expected_interest: string;
   topped_up_minor: number; topped_up: string;
   withdrawn_minor: number; withdrawn: string;
-  next_accrual_date: string; end_date: string; closed: boolean;
+  next_accrual_date: string;
+  next_interest_minor: number; next_interest: string;
+  end_payout_minor: number; end_payout: string;
+  closed: boolean;
 };
 /// Движение по вкладу: amount_minor > 0 — пополнение, < 0 — частичное снятие
 type Topup = { id: number; deposit_id: number; date: string; amount_minor: number; amount: string };
@@ -389,9 +392,10 @@ export function DepositsTab() {
               {st && st.closed && (
                 <p style={{ margin: "0 0 12px 0", fontSize: 13, color: "#34d399" }}>
                   {dep.closed_on
-                    ? <>✔ Вклад закрыт досрочно {dep.closed_on} — снято {w(ts.filter((t) => t.amount_minor < 0).reduce((s, t) => s - t.amount_minor, 0))} {dep.currency}</>
-                    : <>✔ Срок вклада истёк {dep.end_date} — возвращено {w(ts.reduce((s, t) => s + t.amount_minor, dep.principal_minor))} {dep.currency}</>}
-                  {st.accrued_minor > 0 ? <> , заработано процентов {whole(st.accrued)}</> : null}.
+                    ? <>✔ Вклад закрыт досрочно {dep.closed_on} — снято {whole(st.withdrawn)} {dep.currency}</>
+                    : <>✔ Срок вклада истёк {dep.end_date} — возвращено {whole(st.end_payout)} {dep.currency}</>}
+                  {st.accrued_minor > 0 ? <> , заработано процентов {whole(st.accrued)}</> : null}
+                  {dep.closed_on ? <> , на дату закрытия выплачено {whole(st.end_payout)}</> : null}.
                 </p>
               )}
 
@@ -407,7 +411,9 @@ export function DepositsTab() {
                   <div style={tileTitle}>Проценты заработаны</div>
                   <div style={{ ...tileValue, color: "#34d399" }}>{st ? whole(st.accrued) : "—"}</div>
                   {st && !st.closed && st.next_accrual_date && (
-                    <div style={{ fontSize: 11, color: "#6b7280", marginTop: 2 }}>следующее: {st.next_accrual_date}</div>
+                    <div style={{ fontSize: 11, color: "#6b7280", marginTop: 2 }}>
+                      следующее: {st.next_accrual_date} · <span style={{ color: "#34d399" }}>+{whole(st.next_interest)}</span>
+                    </div>
                   )}
                 </div>
                 <div>
@@ -417,6 +423,11 @@ export function DepositsTab() {
                 <div>
                   <div style={tileTitle}>Окончание срока</div>
                   <div style={tileValue}>{dep.end_date}</div>
+                  {st && (
+                    <div style={{ fontSize: 11, color: "#6b7280", marginTop: 2 }}>
+                      {st.closed ? (dep.closed_on ? "процентами на дату закрытия:" : "вернули:") : "вернём:"} {whole(st.end_payout)}
+                    </div>
+                  )}
                 </div>
               </div>
 

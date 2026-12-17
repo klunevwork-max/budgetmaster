@@ -61,7 +61,14 @@ pub struct DepositState {
     /// сумма снятий на дату
     pub withdrawn_minor: i64,
     pub withdrawn: String,
+    /// дата ближайшего начисления (пусто, если начислений больше не будет)
     pub next_accrual_date: String,
+    /// сколько должно прийти на ближайшую дату начисления
+    pub next_interest_minor: i64,
+    pub next_interest: String,
+    /// что вернёт вклад в конце срока (для истёкшего — сколько вернули)
+    pub end_payout_minor: i64,
+    pub end_payout: String,
     pub end_date: String,
     pub closed: bool,
 }
@@ -578,9 +585,15 @@ pub fn state_at(conn: &Connection, dep: &Deposit, as_of: &str) -> Result<Deposit
         params![dep.id, as_of.format("%Y-%m-%d").to_string()],
         |r| Ok((r.get(0)?, r.get(1)?)),
     ).unwrap_or((0, 0));
-    // следующий ряд начисления — первый плановый (последний ряд возврата имеет
-    // нулевое начисление, и дата next_accrual_date от него не показывается)
-    let next = rows.iter().find(|r| r.status == "plan").map(|r| r.date.clone()).unwrap_or_default();
+    // ближайший ряд начисления — первый плановый с ненулевым начислением
+    // (последний ряд возврата начисления не имеет, и дату от него не показываем)
+    let next = rows.iter().find(|r| r.status == "plan" && r.interest_minor > 0);
+    let (next_date, next_interest) = match next {
+        Some(r) => (r.date.clone(), r.interest_minor),
+        None => (String::new(), 0),
+    };
+    // финальный ряд — возврат вклада в конце срока
+    let end_payout = rows.last().map(|r| r.payout_minor).unwrap_or(0);
 
     Ok(DepositState {
         deposit_id: dep.id,
@@ -594,7 +607,11 @@ pub fn state_at(conn: &Connection, dep: &Deposit, as_of: &str) -> Result<Deposit
         topped_up: format_grouped(topped_up),
         withdrawn_minor: withdrawn,
         withdrawn: format_grouped(withdrawn),
-        next_accrual_date: next,
+        next_accrual_date: next_date,
+        next_interest_minor: next_interest,
+        next_interest: format_grouped(next_interest),
+        end_payout_minor: end_payout,
+        end_payout: format_grouped(end_payout),
         end_date: dep.end_date.clone(),
         closed,
     })
@@ -995,6 +1012,29 @@ mod tests {
         // процент за декабрь считается по выросшей базе: ряд 01.01.2027 больше декабрьского
         let jan = rows.iter().find(|r| r.date == "2027-01-01").unwrap();
         assert!(jan.interest_minor > on_date.interest_minor, "{} > {}", jan.interest_minor, on_date.interest_minor);
+    }
+
+    #[test]
+    fn expected_amounts_are_shown_by_date() {
+        let c = conn();
+        let d = dep(&c); // 365 000.00, 12%, ежемесячно, капитализация, старт 15.01.2026
+        let s = state_at(&c, &d, "2026-01-20").unwrap();
+        assert_eq!((s.next_accrual_date.as_str(), s.next_interest_minor), ("2026-02-15", 372_000));
+        // в конце срока вернётся тело со всеми капитализированными процентами
+        assert_eq!(s.end_payout_minor, d.principal_minor + s.expected_interest_minor);
+
+        // без капитализации в конце срока возвращается только тело
+        let id2 = create_deposit(&c, "С выплатой", "KZT", 30_000_000, 1200, "2026-01-01", 12, 12, false, false, None, None, "KZ").unwrap();
+        let d2 = all_deposits(&c).unwrap().into_iter().find(|x| x.id == id2).unwrap();
+        let s2 = state_at(&c, &d2, "2026-06-01").unwrap();
+        assert_eq!(s2.end_payout_minor, 30_000_000);
+        assert_eq!((s2.next_accrual_date.as_str(), s2.next_interest_minor), ("2027-01-01", 3_600_000));
+
+        // истёкший вклад: ждать нечего, end_payout — сколько вернули
+        let s3 = state_at(&c, &d, "2026-05-01").unwrap();
+        assert_eq!(s3.next_accrual_date, "");
+        assert_eq!(s3.next_interest_minor, 0);
+        assert_eq!(s3.end_payout_minor, d.principal_minor + s3.expected_interest_minor);
     }
 
     #[test]
