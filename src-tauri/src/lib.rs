@@ -240,6 +240,7 @@ pub fn run() {
             deposits::delete_deposit,
             deposits::list_topups,
             deposits::add_topup,
+            deposits::add_withdrawal,
             deposits::delete_topup,
             deposits::deposit_states,
             deposits::deposit_schedule,

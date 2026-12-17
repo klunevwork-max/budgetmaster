@@ -293,7 +293,7 @@ mod tests {
         // подписка 100.00 USD еженедельно → 433.33 USD/мес → ×500 = 216 665.00 KZT/мес
         create_rule(&c, "2026-02-03", "expense", "USD", 10_000, Some(food), None, "weekly", None, None, None, None, "2026-03-01").unwrap();
         // вклад 100 000.00 KZT под 12% с ежемесячной капитализацией
-        create_deposit(&c, "Вклад", "KZT", 10_000_000, 1200, "2026-01-01", 24, 1, true, false).unwrap();
+        create_deposit(&c, "Вклад", "KZT", 10_000_000, 1200, "2026-01-01", 24, 1, true, false, None, None, "KZ").unwrap();
         // кредит 3 500 000 KZT, 14.5%, 24 мес аннуитет
         create_loan(&c, "Ипотека", "KZT", 350_000_000, 1450, "2026-01-15", 24, "annuity").unwrap();
 
@@ -326,7 +326,7 @@ mod tests {
     fn passive_row_is_theoretical_until_the_payout_month() {
         let c = conn();
         // 365 000.00 под 12% с квартальной выплатой: 120.00 в день, первый ряд — 15.04
-        create_deposit(&c, "Квартальный", "KZT", 36_500_000, 1200, "2026-01-15", 12, 3, false, false).unwrap();
+        create_deposit(&c, "Квартальный", "KZT", 36_500_000, 1200, "2026-01-15", 12, 3, false, false, None, None, "KZ").unwrap();
 
         let cf = build(&c, "2026-02-10").unwrap();
         assert_eq!(cf.passive.len(), 1);
@@ -351,7 +351,7 @@ mod tests {
     fn passive_row_window_follows_opening_and_maturity() {
         let c = conn();
         // срок 3 месяца: первый месяц — с 15.01, последний — до 15.04
-        create_deposit(&c, "Короткий", "KZT", 36_500_000, 1200, "2026-01-15", 3, 1, false, false).unwrap();
+        create_deposit(&c, "Короткий", "KZT", 36_500_000, 1200, "2026-01-15", 3, 1, false, false, None, None, "KZ").unwrap();
 
         let p = &build(&c, "2026-01-20").unwrap().passive[0];
         assert_eq!((p.window_from.as_str(), p.window_to.as_str()), ("2026-01-15", "2026-02-01"));

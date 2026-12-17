@@ -4,7 +4,7 @@ use std::path::Path;
 
 use crate::kdf::key_pragma;
 
-pub const LATEST_VERSION: i64 = 13;
+pub const LATEST_VERSION: i64 = 14;
 
 pub fn open_with_key(path: &Path, key: &[u8; 32], salt: &[u8; 16]) -> Result<Connection> {
     let conn = Connection::open(path)?;
@@ -172,6 +172,65 @@ CREATE INDEX IF NOT EXISTS idx_topup_deposit ON deposit_topups(deposit_id);
 "#;
             // порядок в SQL важен: детей отцепляем до DROP TABLE deposits, иначе каскад
             // снёс бы пополнения; всё в одной транзакции — при сбое не остаётся полуживой схемы
+            let rebuilt = format!("BEGIN;\n{rebuilt}\nCOMMIT;");
+            conn.execute_batch(&rebuilt)?;
+        }
+        let sql = format!("BEGIN;\nPRAGMA user_version = {LATEST_VERSION};\nCOMMIT;");
+        if let Err(e) = conn.execute_batch(&sql) { let _ = conn.execute_batch("ROLLBACK;"); return Err(e.into()); }
+    }
+    if v < 14 {
+        // Вклады: принадлежность (владелец, страна, банк) и дата досрочного закрытия;
+        // движения по вкладу теперь могут быть отрицательными (частичное снятие),
+        // поэтому CHECK на amount_minor > 0 меняем на <> 0. Таблицы пересоздаём.
+        let cols = columns_of(conn, "deposits")?;
+        if !cols.is_empty() {
+            let rebuilt = r#"
+CREATE TABLE deposits_v14 (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    name            TEXT NOT NULL,
+    currency        TEXT NOT NULL CHECK (currency IN ('KZT','USD','EUR','RUB')),
+    principal_minor INTEGER NOT NULL CHECK (principal_minor > 0),
+    rate_bp         INTEGER NOT NULL CHECK (rate_bp >= 0 AND rate_bp <= 100000),
+    start_date      TEXT NOT NULL CHECK (start_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+    term_months     INTEGER NOT NULL CHECK (term_months BETWEEN 1 AND 600),
+    accrual_months  INTEGER NOT NULL CHECK (accrual_months IN (0,1,3,6,12)),
+    capitalize      INTEGER NOT NULL DEFAULT 1 CHECK (capitalize IN (0,1)),
+    payout_first    INTEGER NOT NULL DEFAULT 0 CHECK (payout_first IN (0,1)),
+    owner_id        INTEGER REFERENCES owners(id) ON DELETE SET NULL,
+    bank_id         INTEGER REFERENCES banks(id) ON DELETE SET NULL,
+    region          TEXT NOT NULL DEFAULT 'KZ' CHECK (region IN ('RU','KZ')),
+    closed_on       TEXT CHECK (closed_on IS NULL OR closed_on GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+    created_at      TEXT NOT NULL DEFAULT (datetime('now'))
+);
+INSERT INTO deposits_v14(id, name, currency, principal_minor, rate_bp, start_date, term_months, accrual_months, capitalize, payout_first, region, created_at)
+    SELECT id, name, currency, principal_minor, rate_bp, start_date, term_months, accrual_months, capitalize, payout_first, 'KZ', created_at FROM deposits;
+-- архив движений без внешних ключей и до DROP TABLE deposits: иначе каскад снёс бы их
+CREATE TABLE deposit_topups_v14 (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    deposit_id   INTEGER NOT NULL,
+    date         TEXT NOT NULL,
+    amount_minor INTEGER NOT NULL,
+    created_at   TEXT
+);
+INSERT INTO deposit_topups_v14(id, deposit_id, date, amount_minor, created_at)
+    SELECT id, deposit_id, date, amount_minor, created_at FROM deposit_topups;
+DROP TABLE deposit_topups;
+DROP TABLE deposits;
+ALTER TABLE deposits_v14 RENAME TO deposits;
+CREATE TABLE deposit_topups (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    deposit_id   INTEGER NOT NULL REFERENCES deposits(id) ON DELETE CASCADE,
+    date         TEXT NOT NULL CHECK (date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+    amount_minor INTEGER NOT NULL CHECK (amount_minor <> 0),
+    created_at   TEXT NOT NULL DEFAULT (datetime('now'))
+);
+INSERT INTO deposit_topups(id, deposit_id, date, amount_minor, created_at)
+    SELECT id, deposit_id, date, amount_minor, created_at FROM deposit_topups_v14;
+DROP TABLE deposit_topups_v14;
+CREATE INDEX IF NOT EXISTS idx_topup_deposit ON deposit_topups(deposit_id);
+"#;
+            // порядок в SQL важен: детей отцепляем до DROP TABLE deposits, иначе каскад
+            // снёс бы движения; всё в одной транзакции — при сбое не остаётся полуживой схемы
             let rebuilt = format!("BEGIN;\n{rebuilt}\nCOMMIT;");
             conn.execute_batch(&rebuilt)?;
         }
@@ -497,6 +556,48 @@ mod tests {
         c.execute(
             "INSERT INTO deposits(name, currency, principal_minor, rate_bp, start_date, term_months, accrual_months, capitalize, payout_first)
              VALUES ('До конца','KZT',1000,1200,'2026-01-01',12,0,0,1)",
+            [],
+        )
+        .unwrap();
+        migrate(&c).unwrap();
+        let v: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, LATEST_VERSION);
+    }
+
+    #[test]
+    fn migrate_v14_adds_attribution_and_signed_movements() {
+        let c = Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap();
+        c.execute_batch("PRAGMA user_version = 13;").unwrap();
+        c.execute(
+            "INSERT INTO deposits(name, currency, principal_minor, rate_bp, start_date, term_months, accrual_months, capitalize, payout_first)
+             VALUES ('Было','KZT',1000,1200,'2026-01-01',12,3,1,0)",
+            [],
+        )
+        .unwrap();
+        c.execute("INSERT INTO deposit_topups(deposit_id, date, amount_minor) VALUES (1,'2026-02-01',500)", []).unwrap();
+        c.execute("INSERT INTO owners(name) VALUES ('Анна')", []).unwrap();
+        c.execute("INSERT INTO banks(name) VALUES ('Kaspi')", []).unwrap();
+        migrate(&c).unwrap();
+
+        let cols = columns_of(&c, "deposits").unwrap();
+        for want in ["owner_id", "bank_id", "region", "closed_on"] {
+            assert!(cols.iter().any(|x| x == want), "{want}: {cols:?}");
+        }
+        // старые данные и движения целы, регион по умолчанию KZ
+        let (n, mv): (i64, i64) = c.query_row(
+            "SELECT (SELECT count(*) FROM deposits WHERE name='Было' AND region='KZ'),
+                    (SELECT count(*) FROM deposit_topups WHERE amount_minor=500)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+        assert_eq!((n, mv), (1, 1));
+        // снятие теперь проходит CHECK (amount_minor <> 0), ноль — нет
+        c.execute("INSERT INTO deposit_topups(deposit_id, date, amount_minor) VALUES (1,'2026-03-01',-300)", []).unwrap();
+        assert!(c.execute("INSERT INTO deposit_topups(deposit_id, date, amount_minor) VALUES (1,'2026-03-01',0)", []).is_err());
+        c.execute(
+            "UPDATE deposits SET owner_id = (SELECT id FROM owners WHERE name='Анна'), bank_id = (SELECT id FROM banks WHERE name='Kaspi'), region='KZ', closed_on='2026-06-01' WHERE name='Было'",
             [],
         )
         .unwrap();
