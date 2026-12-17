@@ -28,6 +28,18 @@ type CopyResult = { created: number; skipped_existing: number; skipped_closed: n
 
 const todayStr = () => new Date().toLocaleDateString("sv-SE");
 
+const fLbl = { display: "flex" as const, flexDirection: "column" as const, gap: 4, fontSize: 12, color: "#6b7280" };
+const fSel = { padding: "6px 10px", borderRadius: 6, border: "1px solid #d1d5db", background: "#f9fafb", color: "#111827", font: "inherit", fontSize: 13, minWidth: 150 };
+const chip = (on: boolean) => ({
+  display: "flex" as const, alignItems: "center" as const, gap: 8, cursor: "pointer", userSelect: "none" as const,
+  padding: "7px 14px", borderRadius: 999, fontSize: 13, fontWeight: 600 as const, color: on ? "#854d0e" : "#4b5563",
+  background: on ? DRAFT_BG : "#f3f4f6", border: `1px solid ${on ? "#fbbf24" : "#d1d5db"}`,
+});
+const badge = (on: boolean) => ({
+  minWidth: 22, textAlign: "center" as const, padding: "1px 7px", borderRadius: 999, fontSize: 12, fontWeight: 700 as const,
+  background: on ? "#f59e0b" : "#e5e7eb", color: on ? "#fff" : "#6b7280", fontVariantNumeric: "tabular-nums" as const,
+});
+
 export function SnapshotsMatrixTab({ hide }: { hide: boolean }) {
   const [lines, setLines] = useState<Line[]>([]);
   const [snapshots, setSnapshots] = useState<Snapshot[]>([]);
@@ -35,6 +47,11 @@ export function SnapshotsMatrixTab({ hide }: { hide: boolean }) {
   const [startDate, setStartDate] = useState("2026-01-01");
   const [endDate, setEndDate] = useState(todayStr());
   const [hideZeros, setHideZeros] = useState(true);
+  // фильтры: «осталось внести» (только черновики) + по владельцу, стране, валюте
+  const [onlyDrafts, setOnlyDrafts] = useState(false);
+  const [fOwner, setFOwner] = useState("");
+  const [fRegion, setFRegion] = useState("");
+  const [fCur, setFCur] = useState("");
 
   const [editingCell, setEditingCell] = useState<{ lineId: number; date: string } | null>(null);
   const [editValue, setEditValue] = useState("");
@@ -82,6 +99,9 @@ export function SnapshotsMatrixTab({ hide }: { hide: boolean }) {
   for (const s of snapshots) {
     directMap.set(`${s.line_id}_${s.date}`, s);
   }
+
+  // ячейки-черновики: строка + дата, на которую остаток внесён не подтверждённым
+  const draftCells = new Set(snapshots.filter((s) => s.is_draft).map((s) => `${s.line_id}|${s.date}`));
 
   const getResolvedCell = (lineId: number, targetDate: string) => {
     const relevantDates = allRawDates.filter((d) => d <= targetDate);
@@ -138,6 +158,10 @@ export function SnapshotsMatrixTab({ hide }: { hide: boolean }) {
   const draftDates = Array.from(new Set(snapshots.filter((r) => r.is_draft).map((r) => r.date))).sort().reverse();
 
   const visibleLines = lines.filter((l) => {
+    if (fOwner && l.owner !== fOwner) return false;
+    if (fRegion && l.region !== fRegion) return false;
+    if (fCur && l.currency !== fCur) return false;
+    if (onlyDrafts && !effectiveDates.some((d) => draftCells.has(`${l.id}|${d}`))) return false;
     if (!hideZeros) return true;
     let hasNonZero = false;
     for (const d of effectiveDates) {
@@ -153,6 +177,19 @@ export function SnapshotsMatrixTab({ hide }: { hide: boolean }) {
     }
     return hasNonZero;
   });
+
+  const owners = Array.from(new Set(lines.map((l) => l.owner).filter(Boolean))).sort();
+  const regions = Array.from(new Map(lines.map((l) => [l.region, l.region_name])).entries()).sort((a, b) => a[1].localeCompare(b[1]));
+  const currencies = Array.from(new Set(lines.map((l) => l.currency)));
+  const filtersOn = onlyDrafts || fOwner !== "" || fRegion !== "" || fCur !== "";
+  // сколько черновиков осталось внести в текущем периоде (без учёта «скрывать нули»)
+  const remaining = lines
+    .filter((l) => (!fOwner || l.owner === fOwner) && (!fRegion || l.region === fRegion) && (!fCur || l.currency === fCur))
+    .reduce((acc, l) => acc + effectiveDates.filter((d) => draftCells.has(`${l.id}|${d}`)).length, 0);
+  // в режиме черновиков оставляем только те даты, где черновики и есть
+  const visibleDates = onlyDrafts
+    ? effectiveDates.filter((d) => visibleLines.some((l) => draftCells.has(`${l.id}|${d}`)))
+    : effectiveDates;
 
   return (
     <div style={{ padding: "8px 4px", fontFamily: "inherit" }}>
@@ -205,6 +242,48 @@ export function SnapshotsMatrixTab({ hide }: { hide: boolean }) {
 
       {info && <div style={{ padding: "10px 14px", marginBottom: 16, background: "#eff6ff", color: "#1e40af", borderRadius: 8, fontSize: 14 }}>{info}</div>}
 
+      {/* Фильтры */}
+      <div style={{ background: "#ffffff", border: "1px solid #e5e7eb", borderRadius: 12, padding: "12px 20px", marginBottom: 20, boxShadow: "0 1px 3px rgba(0,0,0,0.05)", display: "flex", flexWrap: "wrap", gap: 16, alignItems: "end" }}>
+        <label style={fLbl}>
+          Владелец
+          <select style={fSel} value={fOwner} onChange={(e) => setFOwner(e.target.value)}>
+            <option value="">все владельцы</option>
+            {owners.map((o) => <option key={o} value={o}>{o}</option>)}
+          </select>
+        </label>
+        <label style={fLbl}>
+          Страна
+          <select style={fSel} value={fRegion} onChange={(e) => setFRegion(e.target.value)}>
+            <option value="">все страны</option>
+            {regions.map(([code, name]) => <option key={code} value={code}>{name}</option>)}
+          </select>
+        </label>
+        <label style={fLbl}>
+          Валюта
+          <select style={fSel} value={fCur} onChange={(e) => setFCur(e.target.value)}>
+            <option value="">все валюты</option>
+            {currencies.map((c) => <option key={c} value={c}>{c}</option>)}
+          </select>
+        </label>
+
+        <div style={{ borderLeft: "1px solid #e5e7eb", paddingLeft: 16, display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+          <label style={chip(onlyDrafts)} title="Только позиции и даты, где остаток внесён черновиком — то, что осталось подтвердить">
+            <input type="checkbox" checked={onlyDrafts} onChange={(e) => setOnlyDrafts(e.target.checked)} style={{ width: 15, height: 15, accentColor: "#f59e0b" }} />
+            ✏️ Осталось внести
+            <span style={badge(onlyDrafts && remaining > 0)}>{remaining}</span>
+          </label>
+
+          {filtersOn && (
+            <button
+              onClick={() => { setOnlyDrafts(false); setFOwner(""); setFRegion(""); setFCur(""); }}
+              style={{ background: "none", border: "1px solid #d1d5db", color: "#4b5563", padding: "7px 14px", borderRadius: 999, cursor: "pointer", fontSize: 13 }}
+            >
+              Сбросить фильтры
+            </button>
+          )}
+        </div>
+      </div>
+
       {/* Управление черновиками */}
       {draftDates.length > 0 && (
         <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 20 }}>
@@ -234,7 +313,7 @@ export function SnapshotsMatrixTab({ hide }: { hide: boolean }) {
       <div style={{ background: "#ffffff", border: "1px solid #e5e7eb", borderRadius: 12, boxShadow: "0 1px 3px rgba(0,0,0,0.05)", overflow: "hidden" }}>
         <div style={{ padding: "16px 20px", borderBottom: "1px solid #e5e7eb", background: "#fdfdfd", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <h3 style={{ margin: 0, fontSize: 16, color: "#111827" }}>Матрица динамики позиций</h3>
-          <span style={{ fontSize: 13, color: "#6b7280" }}>Нажмите на иконку карандаша для редактирования остатка</span>
+          <span style={{ fontSize: 13, color: "#6b7280" }}>✏️ — редактировать остаток · «Осталось внести» покажет незаполненные черновики</span>
         </div>
 
         <div style={{ overflowX: "auto", maxHeight: "70vh" }}>
@@ -243,7 +322,7 @@ export function SnapshotsMatrixTab({ hide }: { hide: boolean }) {
               <tr style={{ background: "#f9fafb", color: "#4b5563", borderBottom: "2px solid #e5e7eb", position: "sticky", top: 0, zIndex: 10 }}>
                 <th style={{ padding: "12px 16px", position: "sticky", left: 0, background: "#f9fafb", zIndex: 11, borderRight: "1px solid #e5e7eb" }}>Место хранения</th>
                 <th style={{ padding: "12px 16px" }}>Валюта</th>
-                {effectiveDates.map((d) => (
+                {visibleDates.map((d) => (
                   <th key={d} style={{ padding: "12px 16px", textAlign: "right", borderLeft: "1px solid #f3f4f6" }}>{d}</th>
                 ))}
               </tr>
@@ -257,7 +336,7 @@ export function SnapshotsMatrixTab({ hide }: { hide: boolean }) {
                   <td style={{ padding: "10px 16px" }}>
                     <span style={{ background: "#e5e7eb", padding: "2px 6px", borderRadius: 4, fontSize: 11 }}>{l.currency}</span>
                   </td>
-                  {effectiveDates.map((d) => {
+                  {visibleDates.map((d) => {
                     const resolved = getResolvedCell(l.id, d);
                     const isEditing = editingCell?.lineId === l.id && editingCell?.date === d;
 
@@ -340,10 +419,24 @@ export function SnapshotsMatrixTab({ hide }: { hide: boolean }) {
                   })}
                 </tr>
               ))}
-              {visibleLines.length === 0 && (
+              {(visibleLines.length === 0 || visibleDates.length === 0) && (
                 <tr>
-                  <td colSpan={effectiveDates.length + 2} style={{ padding: 24, textAlign: "center", color: "#6b7280" }}>
-                    Нет счетов для отображения (возможно, все позиции нулевые или скрыты фильтром).
+                  <td colSpan={visibleDates.length + 2} style={{ padding: 24, textAlign: "center", color: "#6b7280" }}>
+                    {onlyDrafts && remaining === 0
+                      ? "Черновиков нет — всё внесено и подтверждено 🎉"
+                      : (
+                        <>
+                          Нет позиций под текущие фильтры.
+                          {filtersOn && (
+                            <button
+                              onClick={() => { setOnlyDrafts(false); setFOwner(""); setFRegion(""); setFCur(""); setHideZeros(false); }}
+                              style={{ marginLeft: 10, background: "none", border: "1px solid #d1d5db", color: "#2563eb", padding: "4px 10px", borderRadius: 6, cursor: "pointer", fontSize: 13 }}
+                            >
+                              Показать всё
+                            </button>
+                          )}
+                        </>
+                      )}
                   </td>
                 </tr>
               )}
