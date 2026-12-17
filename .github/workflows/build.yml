@@ -2,17 +2,20 @@ name: build
 
 # Сборка под Windows на родном раннере: SQLCipher берётся из vendored OpenSSL
 # (rusqlite bundled-sqlcipher-vendored-openssl), а это самый капризный кусок
-# кросс-компляции из-под macOS. Здесь же гоняются тесты и tsc, а артефактами
-# уходят и .msi, и .exe.
+# кросс-компиляции из-под macOS. Здесь же гоняются тесты, а на выходе и .msi,
+# и .exe.
 
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   workflow_dispatch:
 
 jobs:
   windows:
     runs-on: windows-latest
+    permissions:
+      contents: write # создать релиз и приложить к нему ассеты
     steps:
       - uses: actions/checkout@v5
 
@@ -46,3 +49,18 @@ jobs:
             src-tauri/target/release/bundle/msi/*.msi
             src-tauri/target/release/bundle/nsis/*-setup.exe
           if-no-files-found: error
+
+      # Артефакты CI отдаются только залогиненному (curl получает 401). По тегу
+      # те же файлы уходят в GitHub Release: ассеты релиза публичные, ссылку
+      # можно дать любому и забрать её без токена.
+      - name: Опубликовать релиз
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            src-tauri/target/release/bundle/msi/*.msi \
+            src-tauri/target/release/bundle/nsis/*-setup.exe \
+            --title "BudgetMaster $GITHUB_REF_NAME" \
+            --notes "Установщики Windows: .exe (NSIS, ставится в профиль без прав администратора) и .msi. Код не подписан, поэтому SmartScreen при первом запуске спросит подтверждение. WebView2 добирается бутстраппером."
