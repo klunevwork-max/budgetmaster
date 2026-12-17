@@ -51,6 +51,12 @@ pub struct CashFlow {
     pub passive_total: String,
     pub expense_total: String,
     pub net: String,
+    /// налоги по расписаниям с категорией «Налог*»: сколько это в месяц и сколько строк.
+    /// считается всегда, чтобы показать и при включённом, и при выключенном фильтре
+    pub tax_total_minor: i64,
+    pub tax_total: String,
+    pub tax_items: usize,
+    pub no_taxes: bool,
     pub warnings: Vec<String>,
 }
 
@@ -103,7 +109,7 @@ fn iso(d: NaiveDate) -> String {
     d.format("%Y-%m-%d").to_string()
 }
 
-pub fn build(conn: &Connection, as_of: &str) -> Result<CashFlow> {
+pub fn build(conn: &Connection, as_of: &str, no_taxes: bool) -> Result<CashFlow> {
     validate_date(as_of)?;
     let today = parse(as_of).ok_or_else(|| anyhow!("Некорректная дата"))?;
     let mut warnings: Vec<String> = Vec::new();
@@ -127,6 +133,8 @@ pub fn build(conn: &Connection, as_of: &str) -> Result<CashFlow> {
     };
 
     // 1. активные расписания регулярных операций
+    let mut tax_total: i64 = 0;
+    let mut tax_items: usize = 0;
     for r in list_rules(conn)? {
         if r.next_due.is_none() {
             continue; // расписание завершено
@@ -148,6 +156,15 @@ pub fn build(conn: &Connection, as_of: &str) -> Result<CashFlow> {
             .category_name
             .clone()
             .unwrap_or_else(|| r.comment.clone().unwrap_or_else(|| "операция".into()));
+        // «Налог…», «Налоги» — налоговая категория: её можно исключить из плана,
+        // как в отчёте
+        if crate::report::is_tax_category(r.category_name.as_deref()) {
+            tax_total += monthly;
+            tax_items += 1;
+            if no_taxes {
+                continue;
+            }
+        }
         let item = CfItem {
             src: "rule".into(),
             name,
@@ -246,6 +263,10 @@ pub fn build(conn: &Connection, as_of: &str) -> Result<CashFlow> {
         passive_total: fmt(pas),
         expense_total: fmt(exp),
         net: fmt(inc + pas - exp),
+        tax_total_minor: tax_total,
+        tax_total: format_grouped(tax_total),
+        tax_items,
+        no_taxes,
         warnings,
     })
 }
@@ -260,8 +281,8 @@ fn with_conn<T>(
 }
 
 #[tauri::command]
-pub async fn cash_flow(state: State<'_, AppState>, as_of: String) -> Result<CashFlow, String> {
-    with_conn(&state, |c| build(c, &as_of))
+pub async fn cash_flow(state: State<'_, AppState>, as_of: String, no_taxes: bool) -> Result<CashFlow, String> {
+    with_conn(&state, |c| build(c, &as_of, no_taxes))
 }
 
 #[cfg(test)]
@@ -277,6 +298,30 @@ mod tests {
         c.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
         migrate(&c).unwrap();
         c
+    }
+
+    #[test]
+    fn tax_rules_can_be_excluded() {
+        let c = conn();
+        let food = add_category(&c, "Продукты", "expense").unwrap();
+        let tax = add_category(&c, "Налоги", "expense").unwrap();
+        create_rule(&c, "2026-01-05", "expense", "KZT", 100_000, Some(food), None, "monthly", None, None, None, None, "2026-03-01").unwrap();
+        create_rule(&c, "2026-01-15", "expense", "KZT", 40_000, Some(tax), None, "monthly", None, None, None, None, "2026-03-01").unwrap();
+
+        let with = build(&c, "2026-03-01", false).unwrap();
+        assert_eq!(with.expenses.len(), 2);
+        assert_eq!((with.tax_total_minor, with.tax_items), (40_000, 1));
+        assert_eq!(with.expense_total, "1\u{a0}400.00");
+        assert_eq!(with.net, "-1\u{a0}400.00");
+
+        let without = build(&c, "2026-03-01", true).unwrap();
+        assert_eq!(without.expenses.len(), 1);
+        assert!(!without.expenses.iter().any(|i| i.name == "Налоги"));
+        assert_eq!(without.expense_total, "1\u{a0}000.00");
+        assert_eq!(without.net, "-1\u{a0}000.00");
+        // сумма налогов видна и когда они исключены — сразу понятно, насколько урезался план
+        assert_eq!(without.tax_total_minor, 40_000);
+        assert!(without.no_taxes);
     }
 
     #[test]
@@ -297,7 +342,7 @@ mod tests {
         // кредит 3 500 000 KZT, 14.5%, 24 мес аннуитет
         create_loan(&c, "Ипотека", "KZT", 350_000_000, 1450, "2026-01-15", 24, "annuity").unwrap();
 
-        let cf = build(&c, "2026-03-01").unwrap();
+        let cf = build(&c, "2026-03-01", false).unwrap();
         assert_eq!(cf.incomes.len(), 1);
         assert_eq!(cf.incomes[0].monthly_minor, 40_000_000);
         assert_eq!(cf.incomes[0].name, "Зарплата");
@@ -328,7 +373,7 @@ mod tests {
         // 365 000.00 под 12% с квартальной выплатой: 120.00 в день, первый ряд — 15.04
         create_deposit(&c, "Квартальный", "KZT", 36_500_000, 1200, "2026-01-15", 12, 3, false, false, None, None, "KZ").unwrap();
 
-        let cf = build(&c, "2026-02-10").unwrap();
+        let cf = build(&c, "2026-02-10", false).unwrap();
         assert_eq!(cf.passive.len(), 1);
         let p = &cf.passive[0];
         assert_eq!(p.monthly_minor, 28 * 12_000, "февраль: 28 × 120.00");
@@ -337,7 +382,7 @@ mod tests {
         assert_eq!((p.window_from.as_str(), p.window_to.as_str()), ("2026-02-01", "2026-03-01"));
 
         // в месяц выплаты строка становится реальной; окно — с 1-го числа
-        let cf = build(&c, "2026-04-02").unwrap();
+        let cf = build(&c, "2026-04-02", false).unwrap();
         let p = &cf.passive[0];
         assert!(p.pays_this_month);
         assert_eq!(p.next_payout.as_deref(), Some("2026-04-15"));
@@ -353,11 +398,11 @@ mod tests {
         // срок 3 месяца: первый месяц — с 15.01, последний — до 15.04
         create_deposit(&c, "Короткий", "KZT", 36_500_000, 1200, "2026-01-15", 3, 1, false, false, None, None, "KZ").unwrap();
 
-        let p = &build(&c, "2026-01-20").unwrap().passive[0];
+        let p = &build(&c, "2026-01-20", false).unwrap().passive[0];
         assert_eq!((p.window_from.as_str(), p.window_to.as_str()), ("2026-01-15", "2026-02-01"));
         assert_eq!(p.monthly_minor, 17 * 12_000);
 
-        let p = &build(&c, "2026-04-02").unwrap().passive[0];
+        let p = &build(&c, "2026-04-02", false).unwrap().passive[0];
         assert_eq!((p.window_from.as_str(), p.window_to.as_str()), ("2026-04-01", "2026-04-15"));
         assert_eq!(p.monthly_minor, 14 * 12_000);
         assert!(p.pays_this_month, "последние проценты выплачиваются вместе с возвратом");
@@ -369,7 +414,7 @@ mod tests {
         let cat = add_category(&c, "Связь", "expense").unwrap();
         // расписание на 1 вхождение: единственная проводка создаётся сразу — план пуст
         create_rule(&c, "2026-01-05", "expense", "KZT", 5_000_00, Some(cat), None, "monthly", Some(1), None, None, None, "2026-03-01").unwrap();
-        let cf = build(&c, "2026-03-01").unwrap();
+        let cf = build(&c, "2026-03-01", false).unwrap();
         assert!(cf.expenses.is_empty());
     }
 }

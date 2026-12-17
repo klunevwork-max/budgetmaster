@@ -13,6 +13,7 @@ type CashFlow = {
   as_of: string; month_from: string; month_to: string;
   incomes: CfItem[]; passive: CfItem[]; expenses: CfItem[];
   income_total: string; passive_total: string; expense_total: string; net: string;
+  tax_total: string; tax_total_minor: number; tax_items: number; no_taxes: boolean;
   warnings: string[];
 };
 
@@ -31,6 +32,15 @@ const SRC_BADGE: Record<string, { text: string; bg: string; fg: string }> = {
 const tag = (bg: string, fg: string): React.CSSProperties => ({
   background: bg, color: fg, padding: "1px 8px", borderRadius: 6, fontSize: 11, whiteSpace: "nowrap",
 });
+
+/** 1 строка / 2 строки / 5 строк */
+function plural(n: number): string {
+  const d = Math.abs(n) % 100, s = d % 10;
+  if (d > 10 && d < 20) return "строк";
+  if (s > 1 && s < 5) return "строки";
+  if (s === 1) return "строка";
+  return "строк";
+}
 
 /** Подсказка для строк, где в этом месяце начисление есть, а выплаты нет. */
 function theoryHint(i: CfItem): string {
@@ -65,13 +75,17 @@ function ItemRow({ i, hide }: { i: CfItem; hide: boolean }) {
 export function CashFlowTab({ hide }: { hide: boolean }) {
   const [cf, setCf] = useState<CashFlow | null>(null);
   const [msg, setMsg] = useState("");
+  // как в отчёте: расписания с категорией «Налог*» можно исключить из плана
+  const [noTax, setNoTax] = useState(() => localStorage.getItem("budgetmaster_cf_no_tax") === "1");
 
   const load = useCallback(async () => {
     try {
-      setCf(await invoke<CashFlow>("cash_flow", { asOf: today() }));
+      setCf(await invoke<CashFlow>("cash_flow", { asOf: today(), noTaxes: noTax }));
       setMsg("");
     } catch (e) { setMsg(String(e)); }
-  }, []);
+  }, [noTax]);
+
+  useEffect(() => { localStorage.setItem("budgetmaster_cf_no_tax", noTax ? "1" : "0"); }, [noTax]);
 
   useEffect(() => {
     load().catch((e) => setMsg(String(e)));
@@ -84,9 +98,20 @@ export function CashFlowTab({ hide }: { hide: boolean }) {
 
   return (
     <div style={{ padding: 24, color: "#e5e7eb" }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8, gap: 12, flexWrap: "wrap" }}>
         <h2 style={{ fontSize: 24, fontWeight: "bold", margin: 0 }}>📊 Денежный поток</h2>
-        <button onClick={() => load()} style={{ padding: "6px 12px", borderRadius: 6, border: "1px solid #4b5563", background: "transparent", color: "#e5e7eb", cursor: "pointer" }}>Обновить</button>
+        <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+          <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer", fontSize: 13, color: "#d1d5db" }} title="Расписания с категорией «Налог», «Налоги» и т. п.">
+            <input
+              type="checkbox"
+              style={{ width: 16, height: 16 }}
+              checked={noTax}
+              onChange={(e) => setNoTax(e.target.checked)}
+            />
+            исключить налоги
+          </label>
+          <button onClick={() => load()} style={{ padding: "6px 12px", borderRadius: 6, border: "1px solid #4b5563", background: "transparent", color: "#e5e7eb", cursor: "pointer" }}>Обновить</button>
+        </div>
       </div>
       <p style={{ fontSize: 12, color: "#6b7280", marginTop: 0, marginBottom: 16 }}>
         Месячный план: активные расписания регулярных операций, проценты по вкладам за текущий календарный месяц
@@ -102,7 +127,7 @@ export function CashFlowTab({ hide }: { hide: boolean }) {
 
       {cf && (
         <>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(180px, 1fr))", gap: 16, marginBottom: 24 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(180px, 1fr))", gap: 16, marginBottom: noTax || cf.tax_items === 0 ? 24 : 12 }}>
             <div style={kpi}>
               <div style={kpiLabel}>Приход</div>
               <div style={{ ...kpiValue, color: "#4ade80" }}><Amt a={cf.income_total} hide={hide} /> ₸</div>
@@ -120,6 +145,14 @@ export function CashFlowTab({ hide }: { hide: boolean }) {
               <div style={{ ...kpiValue, color: hide ? "#e5e7eb" : totalCls(cf.net) }}>{hide ? "•••• ₸" : <><Amt a={cf.net} hide={false} /> ₸</>}</div>
             </div>
           </div>
+
+          {cf.tax_items > 0 && (
+            <p style={{ fontSize: 12, color: "#9ca3af", margin: "0 0 24px" }}>
+              {noTax
+                ? <>исключено по налоговой категории: {cf.tax_items} {plural(cf.tax_items)} на <Amt a={cf.tax_total} hide={hide} /> ₸ в месяц</>
+                : <>в плане учтены налоги: {cf.tax_items} {plural(cf.tax_items)} на <Amt a={cf.tax_total} hide={hide} /> ₸ в месяц — можно снять галкой «исключить налоги»</>}
+            </p>
+          )}
 
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 24 }}>
             <div>

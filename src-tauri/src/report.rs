@@ -150,8 +150,9 @@ fn shown_cur<'c>(cur: &'c str, rc: &'c str) -> &'c str {
 }
 
 /// Налоговая категория определяется по имени: «Налог», «Налоги», «Налоговый…».
-/// Служебных признаков у категорий больше нет.
-fn is_tax_category(name: Option<&str>) -> bool {
+/// Служебных признаков у категорий больше нет, так что это единое правило для
+/// отчёта и денежного потока.
+pub fn is_tax_category(name: Option<&str>) -> bool {
     name.map_or(false, |n| n.trim().to_lowercase().starts_with("налог"))
 }
 
