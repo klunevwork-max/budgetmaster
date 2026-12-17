@@ -5,13 +5,13 @@ import { OperationsTab } from "./OperationsTab";
 import { AccountsNewTab } from "./AccountsNewTab";
 import ReportNewTab from "./ReportNewTab";
 import { SnapshotsMatrixTab } from "./SnapshotsMatrix";
-import { useCallback, useEffect, useRef, useState, ReactNode } from "react";
+import { useCallback, useEffect, useState, ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { CurrentTab, LinesTab, Snapshots } from "./Balances";
 import { BalancesNewTab } from "./BalancesNew";
+import { RatesTab } from "./RatesTab";
 import ReportTab from "./ReportTab";
-import { DateText, DeleteButton, bar, cell, today } from "./ui";
+import { DeleteButton, bar, cell } from "./ui";
 
 
 type Category = { id: number; name: string; type: string };
@@ -88,146 +88,6 @@ const ALL_TABS: Record<Tab, string> = {
   cats: "Категории",
   rates: "Курсы валют",
 };
-
-type RateRow = {
-  resolved_for_date: string;
-  currency: string;
-  rate_scaled: number;
-  source_date: string;
-  source: string;
-};
-type RateRefresh = { requested: number; fetched: number; failed: string[]; offline: boolean; skipped: boolean };
-
-function daysAgo(n: number): string {
-  const d = new Date();
-  d.setDate(d.getDate() - n);
-  return d.toLocaleDateString("sv-SE");
-}
-
-const rInput = { padding: "6px 10px", borderRadius: 6, border: "1px solid #4b5563", background: "#1f2937", color: "#f3f4f6", fontSize: 14 };
-const rLabel = { fontSize: 12, color: "#9ca3af", display: "flex", flexDirection: "column" as const, gap: 4 };
-const rBtn = { padding: "6px 14px", borderRadius: 6, border: "none", background: "#2563eb", color: "#fff", cursor: "pointer", fontSize: 14 };
-const rTh = { padding: "8px 10px", textAlign: "left" as const, color: "#9ca3af", fontWeight: 600, fontSize: 12, borderBottom: "1px solid #374151", position: "sticky" as const, top: 0, background: "#111827" };
-const rThR = { ...rTh, textAlign: "right" as const };
-const rTd = { padding: "8px 10px", fontSize: 13, borderBottom: "1px solid #1f2937" };
-const rTdR = { ...rTd, textAlign: "right" as const, fontVariantNumeric: "tabular-nums" as const };
-
-const RATES_WINDOWS: [string, number | null][] = [
-  ["7 дней", 7], ["30 дней", 30], ["45 дней", 45], ["90 дней", 90], ["365 дней", 365], ["всё", null],
-];
-
-function RatesTab() {
-  const [rows, setRows] = useState<RateRow[]>([]);
-  const [msg, setMsg] = useState("");
-  const [note, setNote] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [from, setFrom] = useState(daysAgo(30));
-  const [to, setTo] = useState(today());
-  const [daysWin, setDaysWin] = useState<number | null>(45); // фильтр показа, по умолчанию 45 дней назад
-  const [prog, setProg] = useState("");
-  const unlisten = useRef<UnlistenFn | null>(null);
-
-  const load = useCallback(async () => {
-    setRows(await invoke<RateRow[]>("list_exchange_rates"));
-  }, []);
-
-  useEffect(() => {
-    load().catch((e) => setMsg(String(e)));
-  }, [load]);
-
-  async function handleFetchRange() {
-    setMsg(""); setNote(""); setProg(""); setLoading(true);
-    try {
-      unlisten.current = await listen<{ done: number; total: number }>("rates-progress", (e) => {
-        setProg(`${e.payload.done}/${e.payload.total}`);
-      });
-      const r = await invoke<RateRefresh>("fetch_rates_range", { dateFrom: from, dateTo: to });
-      if (r.offline) setMsg("Не удалось загрузить ни одной даты — проверьте интернет");
-      else if (r.fetched === 0 && r.failed.length === 0) setNote(`Все курсы за период уже были в кэше (${r.requested} дат)`);
-      else setNote(`Запрошено дат: ${r.requested}, загружено: ${r.fetched}` + (r.failed.length ? `; ошибок: ${r.failed.length} (${r.failed.slice(0, 5).join(", ")}${r.failed.length > 5 ? "…" : ""})` : ""));
-      await load();
-    } catch (e) {
-      setMsg(String(e));
-    } finally {
-      unlisten.current?.();
-      unlisten.current = null;
-      setLoading(false);
-    }
-  }
-
-  const cutoff = daysWin === null ? "" : daysAgo(daysWin - 1);
-  const grouped: Record<string, Record<string, { v: number; approx: boolean }>> = {};
-  for (const r of rows) {
-    if (cutoff && r.resolved_for_date < cutoff) continue;
-    (grouped[r.resolved_for_date] ??= {})[r.currency] = {
-      v: r.rate_scaled / 1_000_000,
-      approx: r.source !== "nbrk" || r.source_date !== r.resolved_for_date,
-    };
-  }
-  const dates = Object.keys(grouped).sort().reverse();
-  const fmt = (c: string, d: string) => {
-    const x = grouped[d][c];
-    return x ? x.v.toFixed(4) + (x.approx ? " *" : "") : "—";
-  };
-
-  return (
-    <div style={{ padding: "24px", color: "#e5e7eb" }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16, gap: 12, flexWrap: "wrap" }}>
-        <h3 style={{ margin: 0, fontSize: 20 }}>Курсы валют (НБРК)</h3>
-        <div style={{ display: "flex", gap: 10, alignItems: "end", flexWrap: "wrap" }}>
-          <label style={rLabel}>Показать
-            <select style={rInput} value={RATES_WINDOWS.findIndex(([, w]) => w === daysWin)} onChange={(e) => setDaysWin(RATES_WINDOWS[Number(e.target.value)][1] ?? null)}>
-              {RATES_WINDOWS.map(([label], i) => <option key={label} value={i}>{label}</option>)}
-            </select>
-          </label>
-          <label style={rLabel}>Загрузка с
-            <DateText value={from} onChange={setFrom} style={rInput} />
-          </label>
-          <label style={rLabel}>по
-            <DateText value={to} onChange={setTo} style={rInput} />
-          </label>
-          <button style={{ ...rBtn, opacity: loading ? 0.6 : 1 }} onClick={handleFetchRange} disabled={loading}>
-            {loading ? `Загрузка… ${prog}` : "Загрузить за период"}
-          </button>
-        </div>
-      </div>
-
-      {msg && <p style={{ color: "#f87171", fontSize: 13 }}>{msg}</p>}
-      {note && <p style={{ color: "#34d399", fontSize: 13 }}>{note}</p>}
-
-      <div style={{ background: "#111827", border: "1px solid #374151", borderRadius: 12, overflow: "auto", maxHeight: "65vh" }}>
-        <table style={{ width: "100%", borderCollapse: "collapse" }}>
-          <thead>
-            <tr>
-              <th style={rTh}>Дата</th>
-              <th style={rThR}>USD</th>
-              <th style={rThR}>EUR</th>
-              <th style={rThR}>RUB</th>
-            </tr>
-          </thead>
-          <tbody>
-            {dates.map((d) => (
-              <tr key={d}>
-                <td style={rTd}>{d}</td>
-                <td style={rTdR}>{fmt("USD", d)}</td>
-                <td style={rTdR}>{fmt("EUR", d)}</td>
-                <td style={rTdR}>{fmt("RUB", d)}</td>
-              </tr>
-            ))}
-            {dates.length === 0 && (
-              <tr><td colSpan={4} style={{ ...rTd, textAlign: "center", color: "#6b7280", padding: 20 }}>
-                {cutoff ? "Нет курсов в выбранном окне — расширьте фильтр или загрузите за период." : "Нет сохранённых курсов."}
-              </td></tr>
-            )}
-          </tbody>
-        </table>
-      </div>
-      <p style={{ fontSize: 11, color: "#6b7280", marginTop: 8 }}>
-        * — на эту дату курса НБРК не было (выходной/праздник), показан ближайший предыдущий. Период загрузки — до 400 дней за раз.
-      </p>
-    </div>
-  );
-}
 
 export default function Main({ 
   externalSettingsOpen, 
