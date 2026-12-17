@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { DRAFT_BG, DateText, DeleteButton, whole } from "./ui";
+import { AmountInput, DRAFT_BG, DateText, DeleteButton, formatInput, whole } from "./ui";
 
 type Line = {
   id: number;
@@ -280,22 +280,16 @@ export function SnapshotsMatrixTab({ hide }: { hide: boolean }) {
                       >
                         {isEditing ? (
                           <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 4 }}>
-                            <input 
+                            <AmountInput
                               autoFocus
-                              type="text"
                               value={editValue}
-                              onChange={(e) => setEditValue(e.target.value)}
+                              onChange={setEditValue}
                               onKeyDown={(e) => {
                                 if (e.key === "Enter") handleSaveCell(l.id, d, editValue);
                                 if (e.key === "Escape") setEditingCell(null);
                               }}
-                              ref={(input) => {
-                                if (input) {
-                                  input.focus();
-                                  input.setSelectionRange(0, 0);
-                                }
-                              }}
-                              style={{ width: "75px", padding: "4px 6px", textAlign: "left", borderRadius: 4, border: "1px solid #2563eb", outline: "none" }}
+                              title="Сумма целая; разделители тысяч проставляются при вводе"
+                              style={{ width: 110, padding: "4px 6px", borderRadius: 4, border: "1px solid #2563eb", outline: "none", background: "#fff", color: "#111827", font: "inherit" }}
                             />
                             {/* Кнопка Подтвердить (Галочка) */}
                             <button
@@ -322,7 +316,7 @@ export function SnapshotsMatrixTab({ hide }: { hide: boolean }) {
                                 e.stopPropagation();
                                 setEditingCell({ lineId: l.id, date: d });
                                 const direct = directMap.get(`${l.id}_${d}`);
-                                setEditValue(direct ? direct.amount : (resolved?.amount ?? ""));
+                                setEditValue(formatInput(whole(direct?.amount ?? resolved?.amount ?? "")));
                               }}
                               title="Редактировать остаток"
                               style={{

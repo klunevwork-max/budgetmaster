@@ -45,7 +45,17 @@ export function caretForFormatted(raw: string, caretIn: number, out: string): nu
 
 const SEP = "\u00a0";
 
-export function AmountInput(props: { value: string; onChange: (v: string) => void; placeholder?: string }) {
+export function AmountInput(props: {
+  value: string;
+  onChange: (v: string) => void;
+  placeholder?: string;
+  style?: React.CSSProperties;
+  className?: string;
+  autoFocus?: boolean;
+  disabled?: boolean;
+  title?: string;
+  onKeyDown?: (e: React.KeyboardEvent<HTMLInputElement>) => void;
+}) {
   const ref = useRef<HTMLInputElement>(null);
   const latest = useRef(props);
   latest.current = props;
@@ -59,6 +69,13 @@ export function AmountInput(props: { value: string; onChange: (v: string) => voi
     if (el.value !== w.text) { want.current = null; return; }
     if (el.selectionStart !== w.pos) el.setSelectionRange(w.pos, w.pos);
   });
+
+  // поле могут открыть с уже заполненной суммой (редактирование строки):
+  // при автофокусе карета уходит в начало — переносим в конец
+  useEffect(() => {
+    const el = ref.current;
+    if (el && el.value && document.activeElement === el) el.setSelectionRange(el.value.length, el.value.length);
+  }, []);
 
   // Правки делаем сами на beforeinput с preventDefault: так движок (WebKit
   // восстанавливает своё выделение после input, Blink — после коммита React)
@@ -134,6 +151,11 @@ export function AmountInput(props: { value: string; onChange: (v: string) => voi
       inputMode="numeric"
       placeholder={props.placeholder ?? "Сумма"}
       value={props.value}
+      autoFocus={props.autoFocus}
+      disabled={props.disabled}
+      title={props.title}
+      className={props.className}
+      onKeyDown={props.onKeyDown}
       onChange={(e) => {
         // резервный путь: IME, автозаполнение, вставка из меню — то, что не
         // перехвачено beforeinput. Каретку тут не угадываем: ставим в конец.
@@ -146,7 +168,7 @@ export function AmountInput(props: { value: string; onChange: (v: string) => voi
         }
         props.onChange(out);
       }}
-      style={{ textAlign: "right" }}
+      style={{ textAlign: "right", ...props.style }}
     />
   );
 }
